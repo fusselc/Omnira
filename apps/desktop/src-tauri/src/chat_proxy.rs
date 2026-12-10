@@ -206,3 +206,22 @@ async fn stream_inner(
 
     Ok(finish_reason)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_before_register_is_observed_when_the_stream_is_registered() {
+        let streams = ChatStreams::default();
+        // Stop arrived while the frontend was still subscribing. Rust has no
+        // active stream yet; registration must still come up cancelled so
+        // generation does not start.
+        streams.cancel("stream-1");
+        let flag = streams.register("stream-1");
+        assert!(
+            flag.is_cancelled(),
+            "Stop before register was dropped, so the proxy would start generation"
+        );
+    }
+}
