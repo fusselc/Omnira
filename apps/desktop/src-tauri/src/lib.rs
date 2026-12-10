@@ -71,6 +71,7 @@ pub fn run() {
             commands::stop_runtime,
             commands::chat_stream,
             commands::chat_cancel,
+            commands::chat_abandon_stream,
             commands::diagnostics_snapshot,
             commands::diagnostics_export,
         ])

@@ -187,6 +187,8 @@ export const ipc = {
   chatStream: (streamId: string, messages: { role: string; content: string }[]) =>
     invoke<void>("chat_stream", { streamId, messages }),
   chatCancel: (streamId: string) => invoke<void>("chat_cancel", { streamId }),
+  chatAbandonStream: (streamId: string) =>
+    invoke<void>("chat_abandon_stream", { streamId }),
 
   // Diagnostics
   diagnosticsSnapshot: () => invoke<DiagnosticsSnapshot>("diagnostics_snapshot"),

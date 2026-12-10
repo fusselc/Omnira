@@ -288,7 +288,15 @@ pub async fn chat_stream(
     stream_id: String,
     messages: Vec<ChatRequestMessage>,
 ) -> Result<(), AppError> {
-    let endpoint = state.runtime.endpoint()?;
+    // No endpoint means `run_stream` never registers this id, so a Stop that
+    // already arrived would strand its tombstone. Abandon it on the way out.
+    let endpoint = match state.runtime.endpoint() {
+        Ok(endpoint) => endpoint,
+        Err(err) => {
+            state.chat_streams.abandon(&stream_id);
+            return Err(err);
+        }
+    };
     crate::chat_proxy::run_stream(
         app.clone(),
         &state.chat_streams,
@@ -304,6 +312,13 @@ pub async fn chat_stream(
 #[tauri::command]
 pub fn chat_cancel(state: State<AppState>, stream_id: String) {
     state.chat_streams.cancel(&stream_id);
+}
+
+/// The frontend stopped this stream before `chat_stream` was ever invoked, so
+/// no registration will consume its cancel tombstone. Drop it.
+#[tauri::command]
+pub fn chat_abandon_stream(state: State<AppState>, stream_id: String) {
+    state.chat_streams.abandon(&stream_id);
 }
 
 // ---------------------------------------------------------------------------
