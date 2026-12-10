@@ -35,18 +35,27 @@ mod tokio_util_shim {
     }
 }
 
+enum Slot {
+    Active(CancellationFlag),
+    /// Cancel-before-register tombstone. `chat_cancel` can arrive while the
+    /// frontend is still subscribing, before `register` inserts a flag.
+    /// Consumed by `register` so the request is not opened.
+    Cancelled,
+}
+
 #[derive(Default)]
 pub struct ChatStreams {
-    active: Mutex<HashMap<String, CancellationFlag>>,
+    active: Mutex<HashMap<String, Slot>>,
 }
 
 impl ChatStreams {
     fn register(&self, stream_id: &str) -> CancellationFlag {
         let flag = CancellationFlag::default();
-        self.active
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(stream_id.to_string(), flag.clone());
+        let mut guard = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        if matches!(guard.get(stream_id), Some(Slot::Cancelled)) {
+            flag.cancel();
+        }
+        guard.insert(stream_id.to_string(), Slot::Active(flag.clone()));
         flag
     }
 
@@ -58,13 +67,17 @@ impl ChatStreams {
     }
 
     pub fn cancel(&self, stream_id: &str) {
-        if let Some(flag) = self
-            .active
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(stream_id)
-        {
-            flag.cancel();
+        let mut guard = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        let already_tracked = match guard.get(stream_id) {
+            Some(Slot::Active(flag)) => {
+                flag.cancel();
+                true
+            }
+            Some(Slot::Cancelled) => true,
+            None => false,
+        };
+        if !already_tracked {
+            guard.insert(stream_id.to_string(), Slot::Cancelled);
         }
     }
 }
@@ -127,6 +140,11 @@ async fn stream_inner(
     api_key: &str,
     messages: Vec<ChatRequestMessage>,
 ) -> Result<String, AppError> {
+    // Stop won before this request existed. Do not open llama-server.
+    if flag.is_cancelled() {
+        return Err(AppError::new(ErrorCode::GenerationCancelled, None));
+    }
+
     let body = serde_json::json!({
         "messages": messages
             .iter()
@@ -223,5 +241,22 @@ mod tests {
             flag.is_cancelled(),
             "Stop before register was dropped, so the proxy would start generation"
         );
+    }
+
+    #[test]
+    fn cancel_before_register_does_not_cancel_a_different_stream() {
+        let streams = ChatStreams::default();
+        streams.cancel("stopped");
+        let other = streams.register("live");
+        assert!(!other.is_cancelled());
+    }
+
+    #[test]
+    fn cancel_after_register_marks_the_active_stream() {
+        let streams = ChatStreams::default();
+        let flag = streams.register("live");
+        assert!(!flag.is_cancelled());
+        streams.cancel("live");
+        assert!(flag.is_cancelled());
     }
 }

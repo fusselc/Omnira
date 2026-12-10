@@ -217,10 +217,16 @@ function startProxyStream(
   const streamId = crypto.randomUUID();
   let unlisten: (() => void) | null = null;
   let finished = false;
+  // Stop can land while `listen` is still resolving, before Rust has registered
+  // this id. `chat_cancel` records a backend tombstone; settle here as well so
+  // the UI ends once and `chat_stream` is not started in that window.
+  let cancelRequested = false;
 
-  const finish = () => {
+  const settle = (emit: () => void) => {
+    if (finished) return;
     finished = true;
     unlisten?.();
+    emit();
   };
 
   (async () => {
@@ -228,34 +234,43 @@ function startProxyStream(
       if (finished) return;
       const payload = event.payload;
       if (payload.type === "chunk") {
+        if (cancelRequested) return;
         callbacks.onChunk(payload.delta);
       } else if (payload.type === "done") {
-        finish();
-        callbacks.onDone(
-          payload.finish_reason === "cancelled"
+        const reason: FinishReason =
+          cancelRequested || payload.finish_reason === "cancelled"
             ? "cancelled"
             : payload.finish_reason === "length"
               ? "length"
-              : "stop",
-        );
+              : "stop";
+        settle(() => callbacks.onDone(reason));
+      } else if (cancelRequested) {
+        settle(() => callbacks.onDone("cancelled"));
       } else {
-        finish();
-        callbacks.onError(payload.error);
+        settle(() => callbacks.onError(payload.error));
       }
     });
+
+    if (cancelRequested) {
+      settle(() => callbacks.onDone("cancelled"));
+      return;
+    }
 
     try {
       await ipc.chatStream(streamId, messages);
     } catch (e) {
-      if (!finished) {
-        finish();
-        callbacks.onError(toAppError(e));
+      if (cancelRequested) {
+        settle(() => callbacks.onDone("cancelled"));
+      } else {
+        settle(() => callbacks.onError(toAppError(e)));
       }
     }
   })();
 
   return {
     cancel: () => {
+      if (finished) return;
+      cancelRequested = true;
       void ipc.chatCancel(streamId);
     },
   };
