@@ -250,28 +250,41 @@ function startProxyStream(
   };
 
   (async () => {
-    unlisten = await listen<ProxyEvent>(`chat-stream:${streamId}`, (event) => {
-      if (finished) return;
-      const payload = event.payload;
-      if (payload.type === "chunk") {
-        if (cancelRequested) return;
-        callbacks.onChunk(payload.delta);
-      } else if (payload.type === "done") {
-        const reason: FinishReason =
-          cancelRequested || payload.finish_reason === "cancelled"
-            ? "cancelled"
-            : payload.finish_reason === "length"
-              ? "length"
-              : "stop";
-        settle(() => callbacks.onDone(reason));
-        if (cancelRequested) void forgetTombstone();
-      } else if (cancelRequested) {
+    try {
+      unlisten = await listen<ProxyEvent>(`chat-stream:${streamId}`, (event) => {
+        if (finished) return;
+        const payload = event.payload;
+        if (payload.type === "chunk") {
+          if (cancelRequested) return;
+          callbacks.onChunk(payload.delta);
+        } else if (payload.type === "done") {
+          const reason: FinishReason =
+            cancelRequested || payload.finish_reason === "cancelled"
+              ? "cancelled"
+              : payload.finish_reason === "length"
+                ? "length"
+                : "stop";
+          settle(() => callbacks.onDone(reason));
+          if (cancelRequested) void forgetTombstone();
+        } else if (cancelRequested) {
+          settle(() => callbacks.onDone("cancelled"));
+          void forgetTombstone();
+        } else {
+          settle(() => callbacks.onError(payload.error));
+        }
+      });
+    } catch (e) {
+      // Listener setup failed: no stream can arrive and `chat_stream` must
+      // not be invoked. If Stop already won, clean up its pending backend
+      // cancellation and settle as cancelled; otherwise surface the error.
+      if (cancelRequested) {
+        await forgetTombstone();
         settle(() => callbacks.onDone("cancelled"));
-        void forgetTombstone();
       } else {
-        settle(() => callbacks.onError(payload.error));
+        settle(() => callbacks.onError(toAppError(e)));
       }
-    });
+      return;
+    }
 
     if (cancelRequested) {
       await forgetTombstone();

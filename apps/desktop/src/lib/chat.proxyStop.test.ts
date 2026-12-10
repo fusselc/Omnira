@@ -16,6 +16,7 @@ const bridge = vi.hoisted(() => {
 
   let listener: Listener | null = null;
   let releaseListen: (() => void) | null = null;
+  let rejectListenPending: ((error: Error) => void) | null = null;
   let markListenEntered: (() => void) | null = null;
 
   const api = {
@@ -28,6 +29,7 @@ const bridge = vi.hoisted(() => {
     arm() {
       listener = null;
       releaseListen = null;
+      rejectListenPending = null;
       api.streamCalls = [];
       api.cancelCalls = [];
       api.abandonCalls = [];
@@ -43,14 +45,21 @@ const bridge = vi.hoisted(() => {
       }
       releaseListen();
     },
+    rejectListen(error: Error) {
+      if (!rejectListenPending) {
+        throw new Error("listen was not pending");
+      }
+      rejectListenPending(error);
+    },
     listen(_event: string, cb: Listener) {
-      return new Promise<() => void>((resolve) => {
+      return new Promise<() => void>((resolve, reject) => {
         releaseListen = () => {
           listener = cb;
           resolve(() => {
             if (listener === cb) listener = null;
           });
         };
+        rejectListenPending = reject;
         markListenEntered?.();
       });
     },
@@ -229,6 +238,72 @@ describe("proxy fallback cancellation", () => {
     // would leave a fresh orphan behind.
     expect(bridge.cancelCalls).toHaveLength(1);
     expect(bridge.abandonCalls).toHaveLength(1);
+  });
+
+  it("settles once with the error when listener setup rejects and chat_stream is not invoked", async () => {
+    bridge.arm();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+
+    const chunks: string[] = [];
+    const dones: string[] = [];
+    const errors: string[] = [];
+    startStream([{ role: "user", content: "hello" }], {
+      onChunk: (delta) => chunks.push(delta),
+      onDone: (reason) => dones.push(reason),
+      onError: (error) => errors.push(error.code),
+    });
+
+    await bridge.listenEntered;
+    bridge.rejectListen(new Error("listener setup failed"));
+
+    await vi.waitFor(() => {
+      expect(errors).toEqual(["UnknownRuntimeError"]);
+    });
+    expect(chunks).toEqual([]);
+    expect(dones).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(bridge.streamCalls).toEqual([]);
+    expect(bridge.cancelCalls).toEqual([]);
+    expect(bridge.abandonCalls).toEqual([]);
+  });
+
+  it("cancels and abandons the pending backend cancel when listener setup rejects after Stop", async () => {
+    bridge.arm();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+
+    const chunks: string[] = [];
+    const dones: string[] = [];
+    const errors: string[] = [];
+    const handle = startStream([{ role: "user", content: "hello" }], {
+      onChunk: (delta) => chunks.push(delta),
+      onDone: (reason) => dones.push(reason),
+      onError: (error) => errors.push(error.code),
+    });
+
+    await bridge.listenEntered;
+    handle.cancel();
+    await vi.waitFor(() => {
+      expect(bridge.cancelCalls).toHaveLength(1);
+    });
+    bridge.rejectListen(new Error("listener setup failed"));
+
+    await vi.waitFor(() => {
+      expect(dones).toEqual(["cancelled"]);
+    });
+
+    // Stop won, so the rejection is a cancellation: settle once as
+    // cancelled, clean up the pending tombstone, and never start the stream.
+    expect(chunks).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(dones).toHaveLength(1);
+    expect(bridge.streamCalls).toEqual([]);
+    expect(bridge.abandonCalls).toEqual([bridge.cancelCalls[0]]);
   });
 
   it("settles exactly once when Stop is pressed after the proxy stream has started", async () => {
