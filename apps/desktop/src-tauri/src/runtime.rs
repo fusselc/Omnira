@@ -1,7 +1,8 @@
 //! Managed llama-server lifecycle (docs/architecture.md sections 2, 4, 5).
 //!
 //! Responsibilities: runtime variant selection (CUDA -> Vulkan -> CPU when a
-//! CUDA binary is present; otherwise Vulkan -> CPU),
+//! CUDA binary is present and an NVIDIA GPU is detected; otherwise
+//! Vulkan -> CPU),
 //! loopback port reservation, per-session api-key generation, spawn under the
 //! Job Object, health gating, shutdown, and status snapshots.
 
@@ -729,18 +730,73 @@ pub fn accelerator_label(variant: RuntimeVariant) -> &'static str {
     }
 }
 
+/// PCI vendor id for NVIDIA adapters (DXGI `VendorId`).
+const NVIDIA_VENDOR_ID: u32 = 0x10DE;
+
+/// Whether one DXGI adapter description identifies an NVIDIA GPU, by PCI
+/// vendor id or by vendor name in the adapter description string.
+fn is_nvidia_adapter(description: &str, vendor_id: u32) -> bool {
+    vendor_id == NVIDIA_VENDOR_ID
+        || description.to_lowercase().contains("nvidia")
+}
+
+/// CUDA is a candidate only when its binary is on disk *and* an NVIDIA GPU
+/// is present. Either alone is not enough: the binary without the hardware
+/// would fail to start, and the hardware without the binary has nothing to run.
+fn cuda_candidate(cuda_binary_present: bool, nvidia_gpu_present: bool) -> bool {
+    cuda_binary_present && nvidia_gpu_present
+}
+
+/// Best-effort NVIDIA adapter probe via DXGI. Any failure (no adapters, DXGI
+/// unavailable) reads as "not NVIDIA", which safely keeps CUDA out of the
+/// selection order and leaves Vulkan -> CPU. Windows-only; the managed
+/// runtime itself is Windows-only.
+#[cfg(windows)]
+fn detect_nvidia_gpu() -> bool {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+
+    let factory: IDXGIFactory1 = match unsafe { CreateDXGIFactory1() } {
+        Ok(factory) => factory,
+        Err(_) => return false,
+    };
+    for index in 0..32 {
+        let adapter = match unsafe { factory.EnumAdapters1(index) } {
+            Ok(adapter) => adapter,
+            Err(_) => break,
+        };
+        let desc = match unsafe { adapter.GetDesc1() } {
+            Ok(desc) => desc,
+            Err(_) => continue,
+        };
+        let len = desc
+            .Description
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(desc.Description.len());
+        let name = String::from_utf16_lossy(&desc.Description[..len]);
+        if is_nvidia_adapter(&name, desc.VendorId) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn detect_nvidia_gpu() -> bool {
+    false
+}
+
 /// Selection order for managed llama-server.
 ///
-/// When a CUDA binary is on disk (`binaries/cuda` / `runtimes/cuda`), try
-/// CUDA then Vulkan then CPU. Otherwise keep today's Vulkan then CPU order.
+/// When CUDA is available (binary on disk and an NVIDIA GPU detected), try
+/// CUDA then Vulkan then CPU. Otherwise keep the Vulkan then CPU order.
 /// A recorded CPU preference starts on CPU; clearing it (Diagnostics
 /// "Try GPU acceleration again") retries the higher-priority GPU variants.
-/// NVIDIA device detection is not wired yet — binary presence is the only gate.
 pub fn variant_selection_order(
     preferred: Option<RuntimeVariant>,
-    cuda_binary_present: bool,
+    cuda_available: bool,
 ) -> Vec<RuntimeVariant> {
-    let mut gpu = if cuda_binary_present {
+    let mut gpu = if cuda_available {
         vec![RuntimeVariant::Cuda, RuntimeVariant::Vulkan]
     } else {
         vec![RuntimeVariant::Vulkan]
@@ -809,26 +865,48 @@ pub async fn start_cancellable(
         _ => DEFAULT_CTX_SIZE,
     };
 
-    // Binary presence only — do not treat a Settings override path as CUDA.
+    // CUDA gate: binary on disk (never a Settings override path) *and* an
+    // NVIDIA GPU detected. The DXGI probe only runs when the binary exists,
+    // which is never the case in the default Vulkan+CPU install.
     let cuda_binary_present =
         runtime_binary(resource_dir.as_ref(), None, RuntimeVariant::Cuda).is_ok();
-    let order = variant_selection_order(preferred, cuda_binary_present);
+    let cuda_available =
+        cuda_candidate(cuda_binary_present, cuda_binary_present && detect_nvidia_gpu());
+    let order = variant_selection_order(preferred, cuda_available);
 
+    run_variant_attempts(order, |variant| {
+        let binary_result =
+            runtime_binary(resource_dir.as_ref(), override_path.as_deref(), variant);
+        let model_path = model_path.clone();
+        let model_id = model_id.clone();
+        async move {
+            let binary = binary_result.map_err(StartFailure::Error)?;
+            spawn_variant(&binary, variant, &model_path, &model_id, ctx_size, cancel).await
+        }
+    })
+    .await
+}
+
+/// Try each variant in order until one comes up. A failed attempt (missing
+/// binary, spawn/health failure) records the first failure and falls through
+/// to the next variant; a cancelled attempt stops immediately so a user
+/// Stop is never followed by a fallback spawn. The first error wins when
+/// every variant fails.
+///
+/// Extracted from `start_cancellable` so the fallback policy can be tested
+/// with mocked per-variant outcomes instead of real llama-server processes.
+async fn run_variant_attempts<F, Fut>(
+    order: Vec<RuntimeVariant>,
+    mut attempt: F,
+) -> Result<StartOutcome, AppError>
+where
+    F: FnMut(RuntimeVariant) -> Fut,
+    Fut: Future<Output = Result<ManagedRuntime, StartFailure>>,
+{
     let mut first_failure: Option<(RuntimeVariant, AppError)> = None;
 
     for variant in order {
-        let binary = match runtime_binary(resource_dir.as_ref(), override_path.as_deref(), variant)
-        {
-            Ok(b) => b,
-            Err(e) => {
-                if first_failure.is_none() {
-                    first_failure = Some((variant, e));
-                }
-                continue;
-            }
-        };
-
-        match spawn_variant(&binary, variant, &model_path, &model_id, ctx_size, cancel).await {
+        match attempt(variant).await {
             Ok(mut rt) => {
                 rt.fallback_reason = fallback_reason(variant, first_failure.as_ref());
                 return Ok(StartOutcome::Ready(rt));
@@ -863,7 +941,7 @@ fn fallback_reason(
                 err.detail.clone().unwrap_or_default()
             )),
             None => Some(
-                "Vulkan skipped: CPU was recorded as the working runtime on an earlier launch. \
+                "GPU variants skipped: CPU was recorded as the working runtime on an earlier launch. \
                  Use \"Try GPU acceleration again\" in Advanced Diagnostics to retry \
                  higher-priority GPU variants."
                     .to_string(),
@@ -972,7 +1050,7 @@ mod tests {
         assert!(after_failure.contains("Vulkan unavailable: no device"));
 
         let skipped = fallback_reason(RuntimeVariant::Cpu, None).unwrap();
-        assert!(skipped.contains("Vulkan skipped"));
+        assert!(skipped.contains("GPU variants skipped"));
         assert!(skipped.contains("Try GPU acceleration again"));
 
         assert!(fallback_reason(RuntimeVariant::Vulkan, None).is_none());
@@ -1061,6 +1139,196 @@ mod tests {
     }
 
     #[test]
+    fn cuda_candidate_requires_both_the_binary_and_an_nvidia_gpu() {
+        assert!(cuda_candidate(true, true));
+        assert!(!cuda_candidate(true, false));
+        assert!(!cuda_candidate(false, true));
+        assert!(!cuda_candidate(false, false));
+
+        // Detection gates the order: an NVIDIA machine without the CUDA
+        // binary (or a CUDA binary on an AMD/Intel machine) never tries CUDA.
+        assert_eq!(
+            variant_selection_order(None, cuda_candidate(true, true)),
+            vec![
+                RuntimeVariant::Cuda,
+                RuntimeVariant::Vulkan,
+                RuntimeVariant::Cpu
+            ]
+        );
+        assert_eq!(
+            variant_selection_order(None, cuda_candidate(true, false)),
+            vec![RuntimeVariant::Vulkan, RuntimeVariant::Cpu]
+        );
+        assert_eq!(
+            variant_selection_order(None, cuda_candidate(false, true)),
+            vec![RuntimeVariant::Vulkan, RuntimeVariant::Cpu]
+        );
+    }
+
+    #[test]
+    fn nvidia_adapter_classifier_matches_vendor_id_or_description() {
+        // PCI vendor id 0x10DE is NVIDIA, whatever the marketing name says.
+        assert!(is_nvidia_adapter("GeForce RTX 4070", 0x10DE));
+        assert!(is_nvidia_adapter("NVIDIA GeForce RTX 4070", 0x0));
+        assert!(is_nvidia_adapter("nvidia quadro", 0x0));
+        assert!(!is_nvidia_adapter("AMD Radeon RX 7900 XTX", 0x1002));
+        assert!(!is_nvidia_adapter("Intel(R) UHD Graphics 770", 0x8086));
+        assert!(!is_nvidia_adapter("", 0x0));
+    }
+
+    #[tokio::test]
+    async fn cuda_failure_falls_back_to_vulkan_without_a_cpu_notice() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let outcome = run_variant_attempts(
+            vec![
+                RuntimeVariant::Cuda,
+                RuntimeVariant::Vulkan,
+                RuntimeVariant::Cpu,
+            ],
+            move |variant| {
+                let recorded = recorded.clone();
+                async move {
+                    recorded.lock().unwrap().push(variant);
+                    match variant {
+                        RuntimeVariant::Cuda => Err(StartFailure::Error(AppError::new(
+                            ErrorCode::RuntimeFailedToStart,
+                            Some("no CUDA device".into()),
+                        ))),
+                        RuntimeVariant::Vulkan => {
+                            Ok(ManagedRuntime::inert_with_variant("m", RuntimeVariant::Vulkan))
+                        }
+                        RuntimeVariant::Cpu => panic!("CPU must not be attempted after Vulkan"),
+                    }
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        match outcome {
+            StartOutcome::Ready(rt) => {
+                assert_eq!(rt.variant, RuntimeVariant::Vulkan);
+                assert!(rt.fallback_reason.is_none());
+            }
+            StartOutcome::Cancelled => panic!("expected Ready, got Cancelled"),
+        }
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![RuntimeVariant::Cuda, RuntimeVariant::Vulkan]
+        );
+    }
+
+    #[tokio::test]
+    async fn gpu_failures_fall_back_to_cpu_with_the_first_failure_as_the_reason() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let outcome = run_variant_attempts(
+            vec![
+                RuntimeVariant::Cuda,
+                RuntimeVariant::Vulkan,
+                RuntimeVariant::Cpu,
+            ],
+            move |variant| {
+                let recorded = recorded.clone();
+                async move {
+                    recorded.lock().unwrap().push(variant);
+                    match variant {
+                        RuntimeVariant::Cpu => {
+                            Ok(ManagedRuntime::inert_with_variant("m", RuntimeVariant::Cpu))
+                        }
+                        failed => Err(StartFailure::Error(AppError::new(
+                            ErrorCode::RuntimeFailedToStart,
+                            Some(format!("{failed:?} unavailable detail")),
+                        ))),
+                    }
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        match outcome {
+            StartOutcome::Ready(rt) => {
+                assert_eq!(rt.variant, RuntimeVariant::Cpu);
+                let reason = rt.fallback_reason.expect("CPU runtime carries a reason");
+                assert!(
+                    reason.contains("Cuda unavailable: Cuda unavailable detail"),
+                    "first failure wins: {reason}"
+                );
+            }
+            StartOutcome::Cancelled => panic!("expected Ready, got Cancelled"),
+        }
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                RuntimeVariant::Cuda,
+                RuntimeVariant::Vulkan,
+                RuntimeVariant::Cpu
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn all_variants_failing_returns_the_first_error() {
+        let outcome = run_variant_attempts(
+            vec![
+                RuntimeVariant::Cuda,
+                RuntimeVariant::Vulkan,
+                RuntimeVariant::Cpu,
+            ],
+            |variant| async move {
+                Err(StartFailure::Error(AppError::new(
+                    ErrorCode::RuntimeFailedToStart,
+                    Some(format!("{variant:?} failed")),
+                )))
+            },
+        )
+        .await;
+
+        let err = match outcome {
+            Err(err) => err,
+            Ok(_) => panic!("expected every variant to fail"),
+        };
+        assert_eq!(err.code, ErrorCode::RuntimeFailedToStart);
+        assert_eq!(err.detail.as_deref(), Some("Cuda failed"));
+    }
+
+    #[tokio::test]
+    async fn cancelled_attempt_stops_without_trying_fallback_variants() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let outcome = run_variant_attempts(
+            vec![RuntimeVariant::Cuda, RuntimeVariant::Vulkan],
+            move |variant| {
+                let recorded = recorded.clone();
+                async move {
+                    recorded.lock().unwrap().push(variant);
+                    Err(StartFailure::Cancelled)
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(outcome, StartOutcome::Cancelled));
+        assert_eq!(*calls.lock().unwrap(), vec![RuntimeVariant::Cuda]);
+    }
+
+    #[tokio::test]
+    async fn no_attempts_is_runtime_missing() {
+        let outcome = run_variant_attempts(Vec::<RuntimeVariant>::new(), |variant| async move {
+            panic!("no attempt expected for {variant:?}")
+        })
+        .await;
+        let err = match outcome {
+            Err(err) => err,
+            Ok(_) => panic!("expected RuntimeMissing, got Ready"),
+        };
+        assert_eq!(err.code, ErrorCode::RuntimeMissing);
+    }
+
+    #[test]
     fn take_runtime_cancels_pending_start() {
         let manager = RuntimeManager::default();
         let token = manager.begin_start("pending-model");
@@ -1107,11 +1375,15 @@ mod tests {
 
     impl ManagedRuntime {
         fn inert(model_id: &str) -> Self {
+            Self::inert_with_variant(model_id, RuntimeVariant::Cpu)
+        }
+
+        fn inert_with_variant(model_id: &str, variant: RuntimeVariant) -> Self {
             use std::sync::atomic::{AtomicU16, Ordering as AtomicOrdering};
             static NEXT_PORT: AtomicU16 = AtomicU16::new(40_000);
             Self {
                 child: None,
-                variant: RuntimeVariant::Cpu,
+                variant,
                 port: NEXT_PORT.fetch_add(1, AtomicOrdering::SeqCst),
                 api_key: "test-key".into(),
                 model_id: model_id.to_string(),

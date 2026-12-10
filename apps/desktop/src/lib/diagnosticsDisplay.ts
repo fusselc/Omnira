@@ -90,13 +90,14 @@ function toneFromAcceleratorLabel(acceleratorLabel: string): VariantBadge["tone"
 
 /**
  * Mirrors `runtime::variant_selection_order`. Used by Diagnostics tests; the
- * Rust core is authoritative at spawn time.
+ * Rust core is authoritative at spawn time. `cudaAvailable` is the core's
+ * CUDA gate: binary on disk and an NVIDIA GPU detected.
  */
 export function variantSelectionOrder(
   preferred: RuntimeVariant | null,
-  cudaBinaryPresent: boolean,
+  cudaAvailable: boolean,
 ): RuntimeVariant[] {
-  const gpu: RuntimeVariant[] = cudaBinaryPresent
+  const gpu: RuntimeVariant[] = cudaAvailable
     ? ["cuda", "vulkan"]
     : ["vulkan"];
   if (preferred === "cpu") {
@@ -105,22 +106,22 @@ export function variantSelectionOrder(
   return [...gpu, "cpu"];
 }
 
-/** The core marks a CPU start that never attempted Vulkan with this prefix. */
-export const VULKAN_SKIPPED_PREFIX = "Vulkan skipped:";
+/** The core marks a CPU start that never attempted a GPU variant with this prefix. */
+export const GPU_SKIPPED_PREFIX = "GPU variants skipped:";
 
 export function fallbackExplanation(fallbackReason: string): FallbackExplanation {
-  if (fallbackReason.startsWith(VULKAN_SKIPPED_PREFIX)) {
+  if (fallbackReason.startsWith(GPU_SKIPPED_PREFIX)) {
     return {
       title: "Using CPU mode (remembered from an earlier launch)",
       body:
-        "Omnira started on CPU because that is what worked last time; GPU acceleration (Vulkan) was not attempted. Use the button below to try Vulkan on the next model load.",
+        "Omnira started on CPU because that is what worked last time; GPU acceleration was not attempted. Use the button below to try GPU acceleration on the next model load.",
       technicalDetail: fallbackReason,
     };
   }
   return {
     title: "Using CPU mode",
     body:
-      "Omnira tried GPU acceleration (Vulkan) first. It switched to CPU so chat can still run locally on this computer. The engine's startup output is in the detail below.",
+      "Omnira tried GPU acceleration first. It switched to CPU so chat can still run locally on this computer. The engine's startup output is in the detail below.",
     technicalDetail: fallbackReason,
   };
 }

@@ -5,7 +5,7 @@ import {
   prefersCpuFromEarlierLaunch,
   variantBadge,
   variantSelectionOrder,
-  VULKAN_SKIPPED_PREFIX,
+  GPU_SKIPPED_PREFIX,
 } from "./diagnosticsDisplay";
 
 describe("fallbackExplanation", () => {
@@ -16,8 +16,15 @@ describe("fallbackExplanation", () => {
     expect(explanation.technicalDetail).toBe(reason);
   });
 
+  it("explains a CUDA failure that fell through Vulkan to CPU", () => {
+    const reason = "Cuda unavailable: llama-server exited during startup: exit code: 1";
+    const explanation = fallbackExplanation(reason);
+    expect(explanation.title).toBe("Using CPU mode");
+    expect(explanation.technicalDetail).toBe(reason);
+  });
+
   it("distinguishes a remembered CPU preference from a failed GPU attempt", () => {
-    const reason = `${VULKAN_SKIPPED_PREFIX} CPU was recorded as the working runtime on an earlier launch.`;
+    const reason = `${GPU_SKIPPED_PREFIX} CPU was recorded as the working runtime on an earlier launch.`;
     const explanation = fallbackExplanation(reason);
     expect(explanation.title).toContain("remembered");
     expect(explanation.body).toContain("was not attempted");
@@ -58,12 +65,12 @@ describe("engine display", () => {
 });
 
 describe("variantSelectionOrder", () => {
-  it("uses CUDA → Vulkan → CPU when a CUDA binary is present", () => {
+  it("uses CUDA → Vulkan → CPU when CUDA is available (binary + NVIDIA GPU)", () => {
     expect(variantSelectionOrder(null, true)).toEqual(["cuda", "vulkan", "cpu"]);
     expect(variantSelectionOrder("vulkan", true)).toEqual(["cuda", "vulkan", "cpu"]);
   });
 
-  it("keeps Vulkan → CPU when no CUDA binary is present", () => {
+  it("keeps Vulkan → CPU when CUDA is unavailable", () => {
     expect(variantSelectionOrder(null, false)).toEqual(["vulkan", "cpu"]);
     expect(variantSelectionOrder("cuda", false)).toEqual(["vulkan", "cpu"]);
   });
