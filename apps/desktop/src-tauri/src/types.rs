@@ -94,6 +94,10 @@ pub struct RuntimeStatus {
     /// starting or running; `None` when nothing is loaded.
     pub engine_label: Option<String>,
     pub variant: Option<RuntimeVariant>,
+    /// Whether CUDA was a candidate for the loaded runtime (binary present
+    /// and NVIDIA GPU detected). Diagnostics only: lets the UI offer a
+    /// "Try CUDA again" reset when Vulkan was recorded after a CUDA failure.
+    pub cuda_available: bool,
     /// Human label for Diagnostics only, e.g. "NVIDIA GPU (Vulkan)" or "CPU".
     pub accelerator_label: Option<String>,
     /// Why the CPU fallback engaged, if it did. Diagnostics only.

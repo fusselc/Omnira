@@ -48,22 +48,28 @@ on a Windows machine after building or installing:
 
 ## 2. Bundled runtime
 
-Three llama-server variant slots exist; two are pinned and shipped today:
+Three llama-server variant slots exist; Vulkan and CPU are pinned and
+bundled by default:
 
 - **Vulkan x64** -- GPU acceleration on NVIDIA, AMD, and Intel GPUs (shipped).
 - **CPU x64 (AVX2)** -- universal fallback (shipped).
 - **CUDA x64** -- Phase 6 slot. Tauri maps `binaries/cuda` -> `runtimes/cuda`.
-  The fetch script does **not** download this variant until an official
-  llama.cpp Windows CUDA artifact name and SHA-256 are pinned (see the TODO
-  in `scripts/packaging/fetch-llama-server.ps1`). Do not invent checksums or
-  commit binaries.
+  The official CUDA 12.4 pair for the pinned release is pinned in
+  `scripts/packaging/fetch-llama-server.ps1` (llama zip + cudart zip, SHA-256
+  verified fail-closed, cudart DLLs merged into `binaries/cuda/`), but the
+  fetch script downloads it only with `-IncludeCuda`: whether CUDA ships
+  bundled or as an optional acceleration pack is still the open distribution
+  decision (see "Update strategy" in [roadmap.md](roadmap.md)), and the pair
+  is ~660 MB. Do not invent checksums or commit binaries.
 
-Selection: try Vulkan first; on health-check failure (missing/old drivers),
-fall back to CPU automatically and record the working variant in config.
-When a CUDA `llama-server.exe` is present on disk, selection is CUDA then
-Vulkan then CPU. NVIDIA device detection is not wired yet — binary presence
-is the only CUDA gate. Clearing a recorded CPU preference ("Try GPU
-acceleration again") retries the higher-priority GPU variants.
+Selection: when a CUDA `llama-server.exe` is present on disk **and** the
+Rust core detects an NVIDIA GPU (DXGI adapter probe), selection is CUDA
+then Vulkan then CPU; otherwise Vulkan then CPU. A Settings runtime-path
+override never counts as CUDA-binary presence. On spawn/health-check
+failure (missing/old drivers, missing cudart DLLs), fall back to the next
+variant automatically and record the working variant in config. Clearing a
+recorded CPU preference ("Try GPU acceleration again") retries the
+higher-priority GPU variants.
 
 Current pin: llama.cpp release tag `b9859`
 (commit `4fc4ec5541b243957ae5099edb67372f8f3b550e`). Artifact names and SHA-256
