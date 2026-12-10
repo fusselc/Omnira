@@ -32,6 +32,7 @@ let runtime: RuntimeStatus = {
   state: "stopped",
   engine_label: null,
   variant: null,
+  cuda_available: false,
   accelerator_label: null,
   fallback_reason: null,
   model_id: null,
@@ -46,6 +47,7 @@ const stoppedRuntime = (): RuntimeStatus => ({
   state: "stopped",
   engine_label: null,
   variant: null,
+  cuda_available: false,
   accelerator_label: null,
   fallback_reason: null,
   model_id: null,
@@ -155,6 +157,7 @@ export async function mockInvoke(cmd: string, args?: Record<string, unknown>): P
         state: "ready",
         engine_label: "llama.cpp",
         variant: "cpu",
+        cuda_available: false,
         accelerator_label: "CPU",
         fallback_reason:
           "Vulkan unavailable: mock preview — GPU acceleration could not start in browser dev mode",

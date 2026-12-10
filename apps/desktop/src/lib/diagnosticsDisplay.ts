@@ -133,6 +133,48 @@ export function prefersCpuFromEarlierLaunch(
   return preferredVariant === "cpu";
 }
 
+export interface GpuRetryAction {
+  label: string;
+  description: string;
+}
+
+/**
+ * Recovery action for a recorded working-variant preference that is sitting
+ * below the best available GPU variant. Clearing the preference back to
+ * automatic re-runs the full CUDA → Vulkan → CPU selection on the next
+ * model load. `cudaAvailable` is the core's gate (CUDA binary present and
+ * an NVIDIA GPU detected), reported on the runtime status.
+ */
+export function gpuRetryAction(
+  preferredVariant: RuntimeVariant | null,
+  cudaAvailable: boolean,
+): GpuRetryAction | null {
+  switch (preferredVariant) {
+    case "cpu":
+      return {
+        label: "Try GPU acceleration again",
+        description:
+          "Omnira remembers that CPU worked and starts with it. Retry GPU acceleration the next time a model is loaded.",
+      };
+    case "vulkan":
+      return cudaAvailable
+        ? {
+            label: "Try CUDA again",
+            description:
+              "Omnira is running on Vulkan, which was recorded after CUDA failed to start. Retry CUDA the next time a model is loaded.",
+          }
+        : null;
+    case "cuda":
+      return null;
+    case null:
+      return null;
+    default: {
+      const _exhaustive: never = preferredVariant;
+      return _exhaustive;
+    }
+  }
+}
+
 export function engineSummary(
   engineLabel: string | null,
   state: RuntimeState,

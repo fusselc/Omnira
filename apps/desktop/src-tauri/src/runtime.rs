@@ -67,6 +67,9 @@ pub struct ManagedRuntime {
     pub model_id: String,
     pub context_size: u64,
     pub fallback_reason: Option<String>,
+    /// Whether CUDA was in this start's selection order (binary + NVIDIA
+    /// gate passed). Reported on the runtime status for Diagnostics.
+    pub cuda_available: bool,
 }
 
 /// Cooperative cancellation for an in-progress `start`. Cloned into the
@@ -206,6 +209,14 @@ fn reserve_port() -> Result<u16, AppError> {
     Ok(port)
 }
 
+/// HTTP client for loopback `llama-server` traffic only (health probes and
+/// the chat proxy). System/environment proxies (`http_proxy`, `https_proxy`)
+/// must never capture `127.0.0.1` requests: a proxy in the shell environment
+/// would otherwise sit in front of a healthy local server and time out.
+pub(crate) fn loopback_http_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder().no_proxy().build()
+}
+
 fn generate_api_key() -> String {
     let mut rng = rand::rng();
     (0..48)
@@ -296,7 +307,12 @@ async fn wait_healthy(
     cancel: &StartCancel,
 ) -> Result<(), StartFailure> {
     let url = format!("http://127.0.0.1:{port}/health");
-    let client = reqwest::Client::new();
+    let client = loopback_http_client().map_err(|e| {
+        AppError::new(
+            ErrorCode::RuntimeFailedToStart,
+            Some(format!("http client: {e}")),
+        )
+    })?;
     let deadline = tokio::time::Instant::now() + HEALTH_TIMEOUT;
 
     loop {
@@ -433,6 +449,7 @@ async fn spawn_variant(
                     model_id: model_id.to_string(),
                     context_size: ctx_size,
                     fallback_reason: None,
+                    cuda_available: false,
                 });
             }
             Err(StartFailure::Cancelled) => {
@@ -508,6 +525,7 @@ impl RuntimeManager {
             state: inner.state,
             engine_label: engine_active.then(|| ENGINE_LABEL.to_string()),
             variant: rt.map(|r| r.variant),
+            cuda_available: rt.map(|r| r.cuda_available).unwrap_or(false),
             accelerator_label: rt.map(|r| accelerator_label(r.variant).to_string()),
             fallback_reason: rt.and_then(|r| r.fallback_reason.clone()),
             model_id: rt
@@ -904,11 +922,14 @@ where
     Fut: Future<Output = Result<ManagedRuntime, StartFailure>>,
 {
     let mut first_failure: Option<(RuntimeVariant, AppError)> = None;
+    // CUDA in the order means the binary+NVIDIA gate passed for this start.
+    let cuda_in_order = order.contains(&RuntimeVariant::Cuda);
 
     for variant in order {
         match attempt(variant).await {
             Ok(mut rt) => {
                 rt.fallback_reason = fallback_reason(variant, first_failure.as_ref());
+                rt.cuda_available = cuda_in_order;
                 return Ok(StartOutcome::Ready(rt));
             }
             Err(StartFailure::Cancelled) => return Ok(StartOutcome::Cancelled),
@@ -1210,6 +1231,9 @@ mod tests {
             StartOutcome::Ready(rt) => {
                 assert_eq!(rt.variant, RuntimeVariant::Vulkan);
                 assert!(rt.fallback_reason.is_none());
+                // CUDA was in the order, so Diagnostics knows a "Try CUDA
+                // again" reset applies to this Vulkan fallback runtime.
+                assert!(rt.cuda_available);
             }
             StartOutcome::Cancelled => panic!("expected Ready, got Cancelled"),
         }
@@ -1389,6 +1413,7 @@ mod tests {
                 model_id: model_id.to_string(),
                 context_size: 8192,
                 fallback_reason: None,
+                cuda_available: false,
             }
         }
     }

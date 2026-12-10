@@ -103,6 +103,8 @@ export interface RuntimeStatus {
   /** Engine name ("llama.cpp") while starting or running; null when idle. */
   engine_label: string | null;
   variant: RuntimeVariant | null;
+  /** Core CUDA gate for the loaded runtime (binary present + NVIDIA GPU). */
+  cuda_available: boolean;
   accelerator_label: string | null;
   fallback_reason: string | null;
   /** Registry id while starting or ready; null when idle. */

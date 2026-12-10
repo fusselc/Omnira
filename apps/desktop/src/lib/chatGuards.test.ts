@@ -6,6 +6,7 @@ const stopped: RuntimeStatus = {
   state: "stopped",
   engine_label: null,
   variant: null,
+  cuda_available: false,
   accelerator_label: null,
   fallback_reason: null,
   model_id: null,

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   engineSummary,
   fallbackExplanation,
+  gpuRetryAction,
   prefersCpuFromEarlierLaunch,
   variantBadge,
   variantSelectionOrder,
@@ -61,6 +62,29 @@ describe("engine display", () => {
     expect(prefersCpuFromEarlierLaunch("vulkan")).toBe(false);
     expect(prefersCpuFromEarlierLaunch("cuda")).toBe(false);
     expect(prefersCpuFromEarlierLaunch(null)).toBe(false);
+  });
+});
+
+describe("gpuRetryAction", () => {
+  it("offers a GPU retry for a remembered CPU preference", () => {
+    expect(gpuRetryAction("cpu", true)?.label).toBe("Try GPU acceleration again");
+    expect(gpuRetryAction("cpu", false)?.label).toBe("Try GPU acceleration again");
+  });
+
+  it("offers a CUDA retry when Vulkan is remembered but CUDA is available", () => {
+    // CUDA failed and Vulkan became the recorded working variant: the user
+    // must be able to clear the preference so CUDA is retried automatically.
+    expect(gpuRetryAction("vulkan", true)?.label).toBe("Try CUDA again");
+  });
+
+  it("offers nothing extra when Vulkan is remembered and CUDA is unavailable", () => {
+    expect(gpuRetryAction("vulkan", false)).toBeNull();
+  });
+
+  it("offers nothing when CUDA is already the working variant or nothing is recorded", () => {
+    expect(gpuRetryAction("cuda", true)).toBeNull();
+    expect(gpuRetryAction(null, true)).toBeNull();
+    expect(gpuRetryAction(null, false)).toBeNull();
   });
 });
 
