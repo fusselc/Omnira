@@ -80,6 +80,18 @@ impl ChatStreams {
             guard.insert(stream_id.to_string(), Slot::Cancelled);
         }
     }
+
+    /// Drop a cancel-before-register tombstone for a stream that will never
+    /// be started (`chat_stream` is skipped after a Stop during listener
+    /// registration), so no `register`/`unregister` pair will ever consume
+    /// it. A no-op for active streams: their flag stays cancelled and
+    /// `unregister` removes the slot when the stream ends.
+    pub fn abandon(&self, stream_id: &str) {
+        let mut guard = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        if matches!(guard.get(stream_id), Some(Slot::Cancelled)) {
+            guard.remove(stream_id);
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -258,5 +270,43 @@ mod tests {
         assert!(!flag.is_cancelled());
         streams.cancel("live");
         assert!(flag.is_cancelled());
+    }
+
+    #[test]
+    fn abandon_removes_a_tombstone_for_a_stream_that_never_starts() {
+        let streams = ChatStreams::default();
+        streams.cancel("never-started");
+        streams.abandon("never-started");
+        assert!(streams.active.lock().unwrap().is_empty());
+
+        // The id carries no stale cancellation into a later registration.
+        let flag = streams.register("never-started");
+        assert!(!flag.is_cancelled());
+    }
+
+    #[test]
+    fn abandon_does_not_touch_an_active_stream() {
+        let streams = ChatStreams::default();
+        let flag = streams.register("live");
+        streams.cancel("live");
+        streams.abandon("live");
+
+        assert!(flag.is_cancelled());
+        assert!(matches!(
+            streams.active.lock().unwrap().get("live"),
+            Some(Slot::Active(_))
+        ));
+    }
+
+    #[test]
+    fn late_cancel_after_unregister_can_be_abandoned() {
+        let streams = ChatStreams::default();
+        let _flag = streams.register("finished");
+        streams.unregister("finished");
+        // A cancel that lands after the stream ended would otherwise leave
+        // a fresh tombstone behind. Abandoning it restores the empty map.
+        streams.cancel("finished");
+        streams.abandon("finished");
+        assert!(streams.active.lock().unwrap().is_empty());
     }
 }

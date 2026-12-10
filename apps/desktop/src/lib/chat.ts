@@ -219,14 +219,34 @@ function startProxyStream(
   let finished = false;
   // Stop can land while `listen` is still resolving, before Rust has registered
   // this id. `chat_cancel` records a backend tombstone; settle here as well so
-  // the UI ends once and `chat_stream` is not started in that window.
+  // the UI ends once and `chat_stream` is not started in that window. Because
+  // no stream ever registers in that window, nothing consumes the tombstone:
+  // abandon it explicitly (see `forgetTombstone`) or it leaks in Rust.
   let cancelRequested = false;
+  let cancelPromise: Promise<void> | null = null;
 
   const settle = (emit: () => void) => {
     if (finished) return;
     finished = true;
     unlisten?.();
     emit();
+  };
+
+  // Best-effort tombstone cleanup. `chat_cancel` must land first: abandoning
+  // before it executes would race the cancel, which would then insert a fresh
+  // tombstone for an id that will never register again. No-op in Rust when
+  // the id is an active stream (unregister removes it) or already gone.
+  const forgetTombstone = async () => {
+    try {
+      await cancelPromise;
+    } catch {
+      // The cancel invoke failed; abandon is still worth attempting.
+    }
+    try {
+      await ipc.chatAbandonStream(streamId);
+    } catch {
+      // Backend unreachable: cleanup is best-effort only.
+    }
   };
 
   (async () => {
@@ -244,14 +264,17 @@ function startProxyStream(
               ? "length"
               : "stop";
         settle(() => callbacks.onDone(reason));
+        if (cancelRequested) void forgetTombstone();
       } else if (cancelRequested) {
         settle(() => callbacks.onDone("cancelled"));
+        void forgetTombstone();
       } else {
         settle(() => callbacks.onError(payload.error));
       }
     });
 
     if (cancelRequested) {
+      await forgetTombstone();
       settle(() => callbacks.onDone("cancelled"));
       return;
     }
@@ -261,6 +284,7 @@ function startProxyStream(
     } catch (e) {
       if (cancelRequested) {
         settle(() => callbacks.onDone("cancelled"));
+        void forgetTombstone();
       } else {
         settle(() => callbacks.onError(toAppError(e)));
       }
@@ -269,9 +293,12 @@ function startProxyStream(
 
   return {
     cancel: () => {
-      if (finished) return;
+      // Idempotent: a repeat Stop must not invoke `chat_cancel` again, or the
+      // extra invoke could land after the tombstone was abandoned/removed
+      // and leave a fresh orphan for this (settled) id.
+      if (finished || cancelRequested) return;
       cancelRequested = true;
-      void ipc.chatCancel(streamId);
+      cancelPromise = ipc.chatCancel(streamId).catch(() => undefined);
     },
   };
 }

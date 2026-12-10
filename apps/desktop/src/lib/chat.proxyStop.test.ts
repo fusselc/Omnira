@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /**
- * Bridge that drops `chat_cancel` until `chat_stream` runs. That is the window
- * where Stop used to be lost. `holdStream` keeps an already-started stream open
- * so a later Stop can still settle it.
+ * Bridge that records `chat_cancel` / `chat_abandon_stream` without acting on
+ * them until `chat_stream` runs. That is the window where Stop used to be lost,
+ * and where a pending cancel must be abandoned if the stream never starts.
+ * `holdStream` keeps an already-started stream open so a later Stop can still
+ * settle it.
  */
 const bridge = vi.hoisted(() => {
   type Payload =
@@ -19,6 +21,7 @@ const bridge = vi.hoisted(() => {
   const api = {
     streamCalls: [] as string[],
     cancelCalls: [] as string[],
+    abandonCalls: [] as string[],
     holdStream: false,
     finishHeldStream: null as (() => void) | null,
     listenEntered: Promise.resolve(),
@@ -27,6 +30,7 @@ const bridge = vi.hoisted(() => {
       releaseListen = null;
       api.streamCalls = [];
       api.cancelCalls = [];
+      api.abandonCalls = [];
       api.holdStream = false;
       api.finishHeldStream = null;
       api.listenEntered = new Promise<void>((resolve) => {
@@ -86,6 +90,10 @@ const bridge = vi.hoisted(() => {
       api.cancelCalls.push(streamId);
       return Promise.resolve();
     },
+    chatAbandonStream(streamId: string) {
+      api.abandonCalls.push(streamId);
+      return Promise.resolve();
+    },
   };
 
   return api;
@@ -110,6 +118,7 @@ vi.mock("./ipc", async () => {
       chatEndpoint: bridge.chatEndpoint,
       chatStream: bridge.chatStream,
       chatCancel: bridge.chatCancel,
+      chatAbandonStream: bridge.chatAbandonStream,
     },
   };
 });
@@ -156,6 +165,72 @@ describe("proxy fallback cancellation", () => {
     expect(dones).toHaveLength(1);
   });
 
+  it("abandons the pending backend cancel when Stop during listen skips chat_stream", async () => {
+    bridge.arm();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+
+    const chunks: string[] = [];
+    const dones: string[] = [];
+    const errors: string[] = [];
+    const handle = startStream([{ role: "user", content: "hello" }], {
+      onChunk: (delta) => chunks.push(delta),
+      onDone: (reason) => dones.push(reason),
+      onError: (error) => errors.push(error.code),
+    });
+
+    await bridge.listenEntered;
+    handle.cancel();
+    await vi.waitFor(() => {
+      expect(bridge.cancelCalls.length).toBeGreaterThan(0);
+    });
+    bridge.releaseListen();
+
+    await vi.waitFor(() => {
+      expect(dones).toEqual(["cancelled"]);
+    });
+
+    // No stream registers for this id, so nothing consumes the Rust
+    // cancel-before-register tombstone. The frontend must abandon it,
+    // or it stays in ChatStreams.active for the life of the app.
+    expect(bridge.streamCalls).toEqual([]);
+    expect(bridge.abandonCalls).toEqual([bridge.cancelCalls[0]]);
+    expect(chunks).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(dones).toHaveLength(1);
+  });
+
+  it("invokes chat_cancel only once for repeated Stop presses", async () => {
+    bridge.arm();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+
+    const dones: string[] = [];
+    const handle = startStream([{ role: "user", content: "hello" }], {
+      onChunk: () => {},
+      onDone: (reason) => dones.push(reason),
+      onError: () => {},
+    });
+
+    await bridge.listenEntered;
+    handle.cancel();
+    handle.cancel();
+    bridge.releaseListen();
+
+    await vi.waitFor(() => {
+      expect(dones).toEqual(["cancelled"]);
+    });
+
+    // A second invoke could land after the tombstone is abandoned and
+    // would leave a fresh orphan behind.
+    expect(bridge.cancelCalls).toHaveLength(1);
+    expect(bridge.abandonCalls).toHaveLength(1);
+  });
+
   it("settles exactly once when Stop is pressed after the proxy stream has started", async () => {
     bridge.arm();
     bridge.holdStream = true;
@@ -187,6 +262,11 @@ describe("proxy fallback cancellation", () => {
 
     await vi.waitFor(() => {
       expect(dones).toEqual(["cancelled"]);
+    });
+    // Cleanup runs after the cancel invoke settles so a late-arriving cancel
+    // cannot resurrect a tombstone after this stream is gone.
+    await vi.waitFor(() => {
+      expect(bridge.abandonCalls).toHaveLength(1);
     });
     expect(chunks).toEqual(["partial"]);
     expect(errors).toEqual([]);
