@@ -1,8 +1,10 @@
-# fetch-llama-server.ps1
+﻿# fetch-llama-server.ps1
 #
 # Downloads the pinned llama.cpp llama-server Windows builds (Vulkan + CPU
 # by default; the pinned CUDA 12.4 pair is opt-in via -IncludeCuda until the
-# bundled-vs-acceleration-pack distribution decision is made),
+# bundled-vs-acceleration-pack distribution decision is made) and the pinned
+# stable-diffusion.cpp sd-cli builds (Vulkan + CPU by default per ADR 0002
+# D6; -SkipSd fetches chat runtimes only),
 # verifies them against pinned SHA-256 checksums, and extracts them into
 # apps/desktop/src-tauri/binaries/ for bundling as Tauri resources.
 #
@@ -13,9 +15,11 @@
 # Usage:  powershell -ExecutionPolicy Bypass -File scripts/packaging/fetch-llama-server.ps1
 #         add -IncludeCuda to also fetch the pinned CUDA 12.4 llama-server
 #         zip + cudart zip (~660 MB download) into binaries/cuda/.
+#         add -SkipSd to fetch chat runtimes only (sd slots left empty).
 
 param(
-    [switch]$IncludeCuda
+    [switch]$IncludeCuda,
+    [switch]$SkipSd
 )
 
 $ErrorActionPreference = "Stop"
@@ -63,6 +67,35 @@ if ($IncludeCuda) {
     )
 }
 
+# Phase 7 sd-cli pin (default-on per ADR 0002 D6): official
+# stable-diffusion.cpp Windows builds from the Step 1 spike pin
+# (docs/evidence/phase7-spike.md). SHA-256 values are the spike-recorded
+# release checksums. Vulkan first, then the runtime-dispatched CPU build;
+# no CUDA sd artifact (reference-only in the spike; follows the Phase 6
+# distribution decision). Only sd-cli.exe + DLLs are kept — sd-server.exe
+# is pruned (ADR 0002 D3 ships no listening server).
+$SdPinnedTag = "master-1218-1f84309"
+$SdBaseUrl   = "https://github.com/leejet/stable-diffusion.cpp/releases/download/$SdPinnedTag"
+
+if (-not $SkipSd) {
+    $Artifacts += @(
+        @{
+            Name    = "sd-master-1f84309-bin-win-vulkan-x64.zip"
+            Sha256  = "fb69212ee17136baab83ad483f295c8fbd96efb9603f81142342c042794e9ba6"
+            Variant = "sd-vulkan"
+            ExeName = "sd-cli.exe"
+            Url     = "$SdBaseUrl/sd-master-1f84309-bin-win-vulkan-x64.zip"
+        },
+        @{
+            Name    = "sd-master-1f84309-bin-win-cpu-x64.zip"
+            Sha256  = "9b6e7e1c28bc116352c8b18982409292fea04c24dc3df5f57621122549331c78"
+            Variant = "sd-cpu"
+            ExeName = "sd-cli.exe"
+            Url     = "$SdBaseUrl/sd-master-1f84309-bin-win-cpu-x64.zip"
+        }
+    )
+}
+
 $BaseUrl = "https://github.com/ggml-org/llama.cpp/releases/download/$PinnedTag"
 
 # ---- Paths ----------------------------------------------------------------
@@ -73,6 +106,9 @@ $CacheDir   = Join-Path $RepoRoot "scripts\packaging\.cache"
 New-Item -ItemType Directory -Force -Path $BinDir, $CacheDir | Out-Null
 
 Write-Host "Pinned llama.cpp release: $PinnedTag ($PinnedCommit)"
+if (-not $SkipSd) {
+    Write-Host "Pinned stable-diffusion.cpp release: $SdPinnedTag"
+}
 
 foreach ($artifact in $Artifacts) {
     $zipPath    = Join-Path $CacheDir $artifact.Name
@@ -92,7 +128,7 @@ foreach ($artifact in $Artifacts) {
     }
 
     if ($needDownload) {
-        $url = "$BaseUrl/$($artifact.Name)"
+        $url = if ($artifact.Url) { $artifact.Url } else { "$BaseUrl/$($artifact.Name)" }
         Write-Host "[fetch ] $url"
         Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
     }
@@ -111,6 +147,8 @@ valid checksum matches the pinned artifact. Refusing to continue.
         exit 1
     }
     Write-Host "[verify] $($artifact.Name) sha256 OK."
+
+    $exeName = if ($artifact.ExeName) { $artifact.ExeName } else { "llama-server.exe" }
 
     if ($artifact.Merge) {
         # cudart zip: merge its DLLs (flattened) into the variant directory
@@ -139,10 +177,10 @@ valid checksum matches the pinned artifact. Refusing to continue.
         Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
         Write-Host "[unpack] -> $extractDir"
 
-        # Locate llama-server.exe (release zips may nest binaries in a subfolder)
-        $serverExe = Get-ChildItem -Recurse -Path $extractDir -Filter "llama-server.exe" | Select-Object -First 1
+        # Locate the worker exe (release zips may nest binaries in a subfolder)
+        $serverExe = Get-ChildItem -Recurse -Path $extractDir -Filter $exeName | Select-Object -First 1
         if (-not $serverExe) {
-            Write-Error "llama-server.exe not found inside $($artifact.Name); refusing to continue."
+            Write-Error "$exeName not found inside $($artifact.Name); refusing to continue."
             exit 1
         }
         # Flatten so the binary and its DLLs sit at $extractDir root
@@ -150,27 +188,34 @@ valid checksum matches the pinned artifact. Refusing to continue.
             Get-ChildItem -Path $serverExe.DirectoryName | Move-Item -Destination $extractDir -Force
         }
 
-        # Prune everything except llama-server.exe and its DLLs (release zips
+        # Prune everything except the worker exe and its DLLs (release zips
         # include many other tools that Omnira does not ship).
         Get-ChildItem -Path $extractDir -Recurse -File |
-            Where-Object { $_.Name -ne "llama-server.exe" -and $_.Extension -ne ".dll" } |
+            Where-Object { $_.Name -ne $exeName -and $_.Extension -ne ".dll" } |
             Remove-Item -Force
         Get-ChildItem -Path $extractDir -Directory | Remove-Item -Recurse -Force
     }
 
-    Write-Host "[ready ] $($artifact.Variant): $(Join-Path $extractDir 'llama-server.exe')"
+    Write-Host "[ready ] $($artifact.Variant): $(Join-Path $extractDir $exeName)"
 }
 
 # Reserve the CUDA resource slot (tauri.conf.json binaries/cuda -> runtimes/cuda)
-# when CUDA was not fetched.
+# when CUDA was not fetched, and the sd slots when sd fetching was skipped,
+# so Tauri resource mapping still resolves to (empty) directories.
 if (-not $IncludeCuda) {
     $CudaPlaceholder = Join-Path $BinDir "cuda"
     New-Item -ItemType Directory -Force -Path $CudaPlaceholder | Out-Null
+}
+if ($SkipSd) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $BinDir "sd-vulkan"), (Join-Path $BinDir "sd-cpu") | Out-Null
 }
 
 Write-Host ""
 Write-Host "All runtimes fetched and verified for release $PinnedTag."
 if (-not $IncludeCuda) {
     Write-Host "CUDA slot reserved at $CudaPlaceholder (empty; re-run with -IncludeCuda to fetch the pinned CUDA 12.4 pair)."
+}
+if ($SkipSd) {
+    Write-Host "sd slots reserved empty (re-run without -SkipSd to fetch the pinned sd-cli Vulkan + CPU pair)."
 }
 Write-Host "Binaries directory: $BinDir (gitignored -- never commit binaries)."
