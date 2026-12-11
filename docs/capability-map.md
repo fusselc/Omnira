@@ -40,12 +40,11 @@ Use these exact categories:
 ## Current product snapshot
 
 - **Shipped on `main`:** Windows local GGUF chat; model registry (in-place
-  references); local persistence; settings; Advanced Diagnostics; Vulkan/CPU
-  managed `llama-server`; packaged alpha (`v0.1.0-alpha`).
-- **Next approved engineering:** Phase 6 CUDA acceleration for the **existing
-  ChatProvider only** (same Chat UI; accelerator detail in Diagnostics) and,
-  **in parallel**, Phase 7 `ImageProvider` design, headless spike, and
-  Rust-core backend work per
+  references); local persistence; settings; Advanced Diagnostics;
+  CUDA/Vulkan/CPU managed `llama-server` (Phase 6); packaged alpha
+  (`v0.1.0-alpha`).
+- **Next approved engineering:** Phase 7 `ImageProvider` design, headless
+  spike, and Rust-core backend work per
   [phase7-implementation-plan.md](phase7-implementation-plan.md) and the
   sequencing rule in [roadmap.md](roadmap.md).
 - **Do not expose Create UI.** Create must **not** become an active visible
@@ -86,7 +85,7 @@ now. When those features are designed:
 | Model registry (in-place GGUF; rename; remove without deleting file) | Shipped | MVP | Registry in Rust / SQLite | No model downloads |
 | Local persistence, settings, diagnostics | Shipped | MVP | Rust core | Prompt-free logs; redacted export |
 | Packaged Windows alpha (NSIS, offline-capable) | Shipped | Phase 5 / `v0.1.0-alpha` | Bundled Vulkan+CPU runtimes | WebView2 prerequisite; unsigned internal alpha |
-| CUDA acceleration for existing ChatProvider | Next approved | Phase 6 | Same `ChatProvider`; CUDA llama-server variant | Same Chat UI; Diagnostics names accelerator; not TensorRT diffusion |
+| CUDA acceleration for existing ChatProvider | Shipped | Phase 6 | Same `ChatProvider`; CUDA llama-server variant | Same Chat UI; Diagnostics names accelerator; not TensorRT diffusion |
 | Image generation (Create) | Next approved (design + headless spike) | Phase 7, parallel with Phase 6 | `ImageProvider` / `SdCliImageProvider`; managed stable-diffusion.cpp worker ([ADR 0002](adr/0002-image-provider-worker.md)) | Contract: [image-provider.md](image-provider.md). Not a current feature. No visible Create screen until the roadmap's Phase 7 done criteria pass; dev-only hidden route allowed |
 | Windows ML / ONNX / NPU tasks | Later | Phase 8 | `OnnxProvider`; Create vision/audio tasks | Computer-vision / ONNX tasks — not multimodal chat |
 | Video generation | Later | Phase 9 | `VideoProvider`; CUDA/TensorRT | After image path is stable |
