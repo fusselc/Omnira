@@ -50,6 +50,8 @@
       "binaries/vulkan": "runtimes/vulkan",
       "binaries/cpu": "runtimes/cpu",
       "binaries/cuda": "runtimes/cuda",
+      "binaries/sd-vulkan": "runtimes/sd-vulkan",
+      "binaries/sd-cpu": "runtimes/sd-cpu",
       "../../../THIRD_PARTY_LICENSES": "THIRD_PARTY_LICENSES",
       "../../../LICENSE": "LICENSE"
     },
