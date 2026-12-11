@@ -21,11 +21,10 @@ canonical docs remain authoritative on conflict).
 | **Requires design decision** | Needs explicit UX and/or runtime design before implementation. |
 | **Requires explicit product decision** | Not planned as default product behavior. |
 
-**Current snapshot:** Phases 0–5 / packaged alpha are **Shipped**. Phase 6 CUDA
-for the existing ChatProvider is **Next approved**. Phase 7 image generation is
-**Next approved (design + headless spike)**, in parallel with Phase 6; Create
-is not a visible screen until the [Phase 7 done
-criteria](#phase-7-done-criteria) are met.
+**Current snapshot:** Phases 0–5 / packaged alpha and Phase 6 CUDA for the
+existing ChatProvider are **Shipped**. Phase 7 image generation is
+**Next approved (design + headless spike)**; Create is not a visible screen
+until the [Phase 7 done criteria](#phase-7-done-criteria) are met.
 Phases 8–12 are **Later**. See [capability-map.md](capability-map.md) for the
 full index, including multimodal chat / file understanding (requires design
 decision; no phase number yet).
@@ -117,7 +116,7 @@ and `docs/capability-map.md` for status.
 
 | Phase | Focus | Runtime pillar | New UI (minimum) | Status |
 |---|---|---|---|---|
-| 6 | CUDA llama.cpp for LLMs (existing ChatProvider only) | High-performance GPU (LLM) | None (same Chat; faster path visible in Diagnostics) | **Next approved** |
+| 6 | CUDA llama.cpp for LLMs (existing ChatProvider only) | High-performance GPU (LLM) | None (same Chat; faster path visible in Diagnostics) | **Shipped** |
 | 7 | Image generation | Managed stable-diffusion.cpp worker ([ADR 0002](adr/0002-image-provider-worker.md)) | Create (image) -- only after the Phase 7 done criteria | **Next approved (design + headless spike)** |
 | 8 | Windows ML / ONNX | Windows-native (vision, audio, NPU) | Create (vision/audio tasks) | **Later** |
 | 9 | Video generation | CUDA/TensorRT | Create (video) | **Later** |
