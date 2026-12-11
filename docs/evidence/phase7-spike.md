@@ -127,4 +127,4 @@ Per [docs/phase7-implementation-plan.md](../phase7-implementation-plan.md#server
 
 - Per-job `sd-cli` meets all performance, privacy, security, and cancellation requirements without opening a listening socket or carrying server lifecycle complexity.
 - Neither server-mode trigger threshold was exceeded; per-job `sd-cli` should ship in Phase 7 v1 and be re-evaluated only if a future pin bump or model tier trips the trigger.
-- **Maintainer sign-off:** _Pending maintainer review._
+- **Maintainer sign-off:** **GO** — approved by the maintainer on **2026-12-11**. ADR 0002 D3 is accepted: per-job `sd-cli` is the Phase 7 v1 transport; `sd-server` may be reconsidered only under the D3 conditions if a server-mode trigger trips on a future pin.
