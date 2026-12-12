@@ -106,6 +106,14 @@ interface ActiveMockImageJob {
 
 let activeMockImageJob: ActiveMockImageJob | null = null;
 
+/** Every mock job id ever started this session (mirrors the Rust core:
+ *  a finished id's stream already carried its terminal, so it stays
+ *  burned and can never be reused, cancelled-into, or re-emitted on). */
+const usedMockImageJobIds = new Set<string>();
+
+const CANONICAL_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 function mockAppError(code: ErrorCode, detail: string): AppError {
   return {
     code,
@@ -304,18 +312,34 @@ export async function mockInvoke(cmd: string, args?: Record<string, unknown>): P
       return;
     }
     case "image_generate": {
+      const request = args!.request as ImageGenerateRequest;
+      // Mirror the Rust core's pre-claim gates: canonical string form
+      // (uppercase/braced/hyphenless forms reject even though a UUID
+      // parser might accept them), then session-used and existing-image
+      // collisions, then the one-active-job rule. All reject before any
+      // timer/event exists.
+      if (request.jobId !== undefined && !CANONICAL_UUID_RE.test(request.jobId)) {
+        throw mockAppError("GenerationFailed", "invalid image job id");
+      }
+      if (
+        request.jobId !== undefined &&
+        (usedMockImageJobIds.has(request.jobId) ||
+          mockImages.some((i) => i.id === request.jobId))
+      ) {
+        throw mockAppError("GenerationFailed", "image job id already in use");
+      }
       if (activeMockImageJob) {
         throw mockAppError(
           "GenerationFailed",
           "an image job is already active",
         );
       }
-      const request = args!.request as ImageGenerateRequest;
       const model = imageModels.find((m) => m.id === request.modelId);
       if (!model) {
         throw mockAppError("ModelFileMissing", "unknown image model id");
       }
       const jobId = request.jobId ?? id();
+      usedMockImageJobIds.add(jobId);
       const job: ActiveMockImageJob = { jobId, modelId: request.modelId, timers: [] };
       activeMockImageJob = job;
       const after = (ms: number, fn: () => void) => {

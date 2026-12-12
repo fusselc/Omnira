@@ -126,6 +126,14 @@ struct ActiveJob {
 struct Inner {
     reconciled: bool,
     active: Option<ActiveJob>,
+    /// Every job id ever claimed this session, including finished jobs.
+    /// A finished id's `image-job:{id}` stream already carried its one
+    /// terminal, so the id is burned for the rest of the session: reusing
+    /// it would attach a new job to a stream a stale listener may still
+    /// hold, and a delayed cancel for the old job would cancel the new
+    /// one. Ids are inserted at claim time, so the active job's id is
+    /// covered too.
+    used_job_ids: std::collections::HashSet<String>,
     probed_variant: Option<ImageRuntimeVariant>,
     last_probe_error: Option<AppError>,
 }
@@ -191,12 +199,19 @@ impl ImageJobManager {
                 Some("image storage reconciliation has not completed".into()),
             ));
         }
+        if inner.used_job_ids.contains(job_id) {
+            return Err(AppError::new(
+                ErrorCode::GenerationFailed,
+                Some("image job id already in use".into()),
+            ));
+        }
         if inner.active.is_some() {
             return Err(AppError::new(
                 ErrorCode::GenerationFailed,
                 Some("an image job is already active".into()),
             ));
         }
+        inner.used_job_ids.insert(job_id.to_string());
         let cancel = ImageJobCancel::default();
         inner.active = Some(ActiveJob {
             job_id: job_id.to_string(),
@@ -205,6 +220,43 @@ impl ImageJobManager {
             handle: None,
         });
         Ok(cancel)
+    }
+
+    /// Cross-namespace collision gate, run before the slot claim: the id
+    /// must not name a job already used this session (active or finished),
+    /// a staging entry already on disk under `images\.staging\<job_id>`,
+    /// or an existing `images` row id. All three are read-only checks: a
+    /// rejection here creates/removes nothing, emits nothing, spawns
+    /// nothing, and leaves the active slot (and any existing staging
+    /// directory) exactly as it was. `claim` re-checks the session set
+    /// under the lock, closing the race between two concurrent starts.
+    fn ensure_job_id_available(&self, deps: &JobDeps, job_id: &str) -> Result<(), AppError> {
+        self.ensure_reconciled()?;
+        {
+            let inner = self.lock();
+            if inner.used_job_ids.contains(job_id)
+                || matches!(&inner.active, Some(a) if a.job_id == job_id)
+            {
+                return Err(AppError::new(
+                    ErrorCode::GenerationFailed,
+                    Some("image job id already in use".into()),
+                ));
+            }
+        }
+        let staging_dir = image_job_staging_dir(&deps.staging_root, job_id)?;
+        if std::fs::symlink_metadata(&staging_dir).is_ok() {
+            return Err(AppError::new(
+                ErrorCode::GenerationFailed,
+                Some("image job id already in use".into()),
+            ));
+        }
+        if deps.storage.get_image(job_id, &deps.images_dir)?.is_some() {
+            return Err(AppError::new(
+                ErrorCode::GenerationFailed,
+                Some("image job id already in use".into()),
+            ));
+        }
+        Ok(())
     }
 
     fn release_claim(&self, job_id: &str) {
@@ -304,6 +356,11 @@ impl ImageJobManager {
             }
             None => new_id(),
         };
+
+        // Colliding ids (session-used, existing staging entry, existing
+        // image row) reject here, before the claim, any spawn, any
+        // staging creation, and before the sink factory exists.
+        self.ensure_job_id_available(&deps, &job_id)?;
 
         let cancel = self.claim(&job_id, &request.model_id)?;
 
@@ -1266,6 +1323,293 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::GenerationFailed);
         assert!(!manager.is_active());
+        cleanup(&fx.root);
+    }
+
+    async fn wait_runner_started(calls: &Arc<AtomicUsize>) {
+        for _ in 0..200 {
+            if calls.load(Ordering::SeqCst) >= 1 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("runner never started");
+    }
+
+    #[tokio::test]
+    async fn client_job_id_colliding_with_active_job_rejected() {
+        let fx = fixture("job-id-active-collision");
+        let manager = ImageJobManager::new(true);
+        let runner_calls = Arc::new(AtomicUsize::new(0));
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let active_id = uuid::Uuid::new_v4().to_string();
+        let mut req = ipc_request(&fx.model_id);
+        req.job_id = Some(active_id.clone());
+        let job_id = manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_blocking(runner_calls.clone()),
+                ),
+                req,
+                sink_factory(events.clone()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(job_id, active_id);
+        wait_runner_started(&runner_calls).await;
+        let staging_dir = fx.staging_root.join(&active_id);
+        assert!(staging_dir.is_dir());
+
+        // Same id as the active job: rejected before claim/spawn/staging,
+        // no events on the new sink, active job untouched.
+        let rejected_events: Events = Arc::new(Mutex::new(Vec::new()));
+        let mut req2 = ipc_request(&fx.model_id);
+        req2.job_id = Some(active_id.clone());
+        let err = manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_blocking(runner_calls.clone()),
+                ),
+                req2,
+                sink_factory(rejected_events.clone()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::GenerationFailed);
+        assert_eq!(runner_calls.load(Ordering::SeqCst), 1, "nothing spawned");
+        assert!(rejected_events.lock().unwrap().is_empty());
+        assert!(manager.is_active(), "active slot exactly as was");
+        assert!(staging_dir.is_dir(), "active staging untouched");
+
+        // Malformed id while a job is active: also rejected, slot untouched.
+        let mut req3 = ipc_request(&fx.model_id);
+        req3.job_id = Some("../escape".to_string());
+        let err = manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_blocking(runner_calls.clone()),
+                ),
+                req3,
+                sink_factory(rejected_events.clone()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::GenerationFailed);
+        assert_eq!(runner_calls.load(Ordering::SeqCst), 1);
+        assert!(manager.is_active());
+
+        manager.cancel(&active_id);
+        let done = wait_terminal(&events).await;
+        assert_eq!(terminal_count(&done), 1);
+        assert!(matches!(done.last(), Some(ImageJobIpcEvent::Cancelled)));
+        assert!(rejected_events.lock().unwrap().is_empty());
+        cleanup(&fx.root);
+    }
+
+    #[tokio::test]
+    async fn client_job_id_reuse_after_finish_rejected() {
+        let fx = fixture("job-id-finished-reuse");
+        let manager = ImageJobManager::new(true);
+        let runner_calls = Arc::new(AtomicUsize::new(0));
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let finished_id = uuid::Uuid::new_v4().to_string();
+        let mut req = ipc_request(&fx.model_id);
+        req.job_id = Some(finished_id.clone());
+        manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_success(runner_calls.clone()),
+                ),
+                req,
+                sink_factory(events.clone()),
+            )
+            .await
+            .unwrap();
+        let done = wait_terminal(&events).await;
+        assert_eq!(terminal_count(&done), 1);
+        assert!(!manager.is_active());
+        assert_eq!(fx.storage.list_images(&fx.images_dir).unwrap().len(), 1);
+
+        // Cancel of a finished or malformed id is a no-op (no events).
+        manager.cancel(&finished_id);
+        manager.cancel("../escape");
+        manager.cancel("");
+
+        // Reusing the finished id must reject before claim/spawn: its
+        // `image-job:{id}` stream already carried a terminal.
+        let rejected_events: Events = Arc::new(Mutex::new(Vec::new()));
+        let mut req2 = ipc_request(&fx.model_id);
+        req2.job_id = Some(finished_id.clone());
+        let err = manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_success(runner_calls.clone()),
+                ),
+                req2,
+                sink_factory(rejected_events.clone()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::GenerationFailed);
+        assert_eq!(runner_calls.load(Ordering::SeqCst), 1, "nothing spawned");
+        assert!(rejected_events.lock().unwrap().is_empty());
+        assert!(!manager.is_active());
+        assert_eq!(fx.storage.list_images(&fx.images_dir).unwrap().len(), 1);
+        cleanup(&fx.root);
+    }
+
+    #[tokio::test]
+    async fn client_job_id_naming_existing_staging_dir_rejected() {
+        let fx = fixture("job-id-staging-collision");
+        let manager = ImageJobManager::new(true);
+        let runner_calls = Arc::new(AtomicUsize::new(0));
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let planted = fx.staging_root.join(&job_id);
+        std::fs::create_dir_all(&planted).unwrap();
+        std::fs::write(planted.join("sentinel.txt"), b"keep me").unwrap();
+
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let mut req = ipc_request(&fx.model_id);
+        req.job_id = Some(job_id.clone());
+        let err = manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_success(runner_calls.clone()),
+                ),
+                req,
+                sink_factory(events.clone()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::GenerationFailed);
+        assert_eq!(runner_calls.load(Ordering::SeqCst), 0, "nothing spawned");
+        assert!(events.lock().unwrap().is_empty());
+        assert!(!manager.is_active());
+        assert_eq!(
+            std::fs::read(planted.join("sentinel.txt")).unwrap(),
+            b"keep me",
+            "rejected request must never delete another job's staging"
+        );
+        cleanup(&fx.root);
+    }
+
+    #[tokio::test]
+    async fn client_job_id_naming_existing_image_row_rejected() {
+        let fx = fixture("job-id-image-collision");
+        let manager = ImageJobManager::new(true);
+        let runner_calls = Arc::new(AtomicUsize::new(0));
+        let entry = finalized_image(&fx);
+        let entry_path = fx.images_dir.join(&entry.file_name);
+        assert!(entry_path.is_file());
+
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let mut req = ipc_request(&fx.model_id);
+        req.job_id = Some(entry.id.clone());
+        let err = manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_success(runner_calls.clone()),
+                ),
+                req,
+                sink_factory(events.clone()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::GenerationFailed);
+        assert_eq!(runner_calls.load(Ordering::SeqCst), 0, "nothing spawned");
+        assert!(events.lock().unwrap().is_empty());
+        assert!(!manager.is_active());
+        assert!(entry_path.is_file(), "existing image untouched");
+        assert_eq!(fx.storage.list_images(&fx.images_dir).unwrap().len(), 1);
+        cleanup(&fx.root);
+    }
+
+    #[tokio::test]
+    async fn malformed_client_job_ids_rejected_before_claim() {
+        let fx = fixture("job-id-malformed");
+        let manager = ImageJobManager::new(true);
+        let runner_calls = Arc::new(AtomicUsize::new(0));
+        let valid = "123e4567-e89b-12d3-a456-426614174000";
+        let malformed: Vec<String> = vec![
+            valid.to_uppercase(),
+            format!("{{{valid}}}"),
+            valid.replace('-', ""),
+            "../escape".to_string(),
+            "a/b".to_string(),
+            String::new(),
+            "a".repeat(500),
+        ];
+        let mut all_events: Vec<Events> = Vec::new();
+        for bad in &malformed {
+            let events: Events = Arc::new(Mutex::new(Vec::new()));
+            let mut req = ipc_request(&fx.model_id);
+            req.job_id = Some(bad.clone());
+            let err = manager
+                .start(
+                    deps(
+                        &fx,
+                        probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                        runner_success(runner_calls.clone()),
+                    ),
+                    req,
+                    sink_factory(events.clone()),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.code,
+                ErrorCode::GenerationFailed,
+                "malformed id {bad:?} must reject typed"
+            );
+            assert!(
+                err.detail.unwrap_or_default().contains("invalid image job id"),
+                "malformed id {bad:?}"
+            );
+            manager.cancel(bad); // malformed cancel is a no-op
+            all_events.push(events);
+        }
+        assert_eq!(runner_calls.load(Ordering::SeqCst), 0, "nothing spawned");
+        for events in &all_events {
+            assert!(events.lock().unwrap().is_empty(), "no events emitted");
+        }
+        assert!(!manager.is_active());
+        assert_eq!(
+            std::fs::read_dir(&fx.staging_root).unwrap().count(),
+            0,
+            "no staging dir created"
+        );
+
+        // The slot is exactly as was: a valid job still starts and finishes.
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_success(runner_calls.clone()),
+                ),
+                ipc_request(&fx.model_id),
+                sink_factory(events.clone()),
+            )
+            .await
+            .unwrap();
+        let done = wait_terminal(&events).await;
+        assert_eq!(terminal_count(&done), 1);
+        assert_eq!(runner_calls.load(Ordering::SeqCst), 1);
         cleanup(&fx.root);
     }
 

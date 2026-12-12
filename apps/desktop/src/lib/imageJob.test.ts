@@ -188,6 +188,77 @@ describe("mock image backend", () => {
     expect(await mockInvoke("list_images")).toEqual([]);
   });
 
+  it("rejects malformed, active-colliding, finished, and image-id-colliding job ids", async () => {
+    const model = (await mockInvoke("add_image_model", {
+      path: "C:\\models\\collision.safetensors",
+    })) as { id: string };
+
+    // Malformed forms reject typed before anything starts.
+    const valid = crypto.randomUUID();
+    for (const bad of [
+      valid.toUpperCase(),
+      `{${valid}}`,
+      valid.replaceAll("-", ""),
+      "../escape",
+      "a/b",
+      "",
+      "a".repeat(500),
+    ]) {
+      await expect(
+        mockInvoke("image_generate", { request: requestFor(model.id, bad) }),
+      ).rejects.toMatchObject({
+        code: "GenerationFailed",
+        detail: "invalid image job id",
+      });
+    }
+    await mockInvoke("image_cancel", { jobId: "../escape" }); // no-op
+
+    const jobId = crypto.randomUUID();
+    const events: ImageJobEvent[] = [];
+    const unsubscribe = subscribeMockImageJob(jobId, (e) => events.push(e));
+    await mockInvoke("image_generate", { request: requestFor(model.id, jobId) });
+
+    // Same id as the active job: rejected, active job untouched.
+    await expect(
+      mockInvoke("image_generate", { request: requestFor(model.id, jobId) }),
+    ).rejects.toMatchObject({ code: "GenerationFailed" });
+
+    await mockInvoke("image_cancel", { jobId });
+    await waitForTerminal(events);
+    unsubscribe();
+    expect(events[events.length - 1].kind).toBe("cancelled");
+
+    // Finished id stays burned for the session.
+    await expect(
+      mockInvoke("image_generate", { request: requestFor(model.id, jobId) }),
+    ).rejects.toMatchObject({
+      code: "GenerationFailed",
+      detail: "image job id already in use",
+    });
+    await mockInvoke("image_cancel", { jobId }); // finished: no-op
+
+    // An existing image row id cannot be reused as a job id either.
+    const done = (await mockInvoke("add_image_model", {
+      path: "C:\\models\\collision2.safetensors",
+    })) as { id: string };
+    const jobId2 = crypto.randomUUID();
+    const events2: ImageJobEvent[] = [];
+    const unsub2 = subscribeMockImageJob(jobId2, (e) => events2.push(e));
+    await mockInvoke("image_generate", { request: requestFor(done.id, jobId2) });
+    await waitForTerminal(events2);
+    unsub2();
+    const completed = events2[events2.length - 1];
+    if (completed.kind !== "completed") throw new Error("expected completed");
+    await expect(
+      mockInvoke("image_generate", {
+        request: requestFor(done.id, completed.image_id),
+      }),
+    ).rejects.toMatchObject({
+      code: "GenerationFailed",
+      detail: "image job id already in use",
+    });
+  });
+
   it("remove_image_model cancels the active job using it and keeps images", async () => {
     const model = (await mockInvoke("add_image_model", {
       path: "C:\\models\\removed.safetensors",
