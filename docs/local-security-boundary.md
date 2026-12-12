@@ -93,6 +93,20 @@ Recorded with maintainer sign-off in
   Layer 2 above (loopback bind, per-session key).
 - The webview never talks to the image worker. Images reach the UI only through
   typed Tauri commands, as `data:` URLs, so the CSP above is unchanged.
+- Step 4 (storage layer, still not shipped): image model files are sniffed by
+  bounded header reads only. Pickle-based checkpoints (`.ckpt` / `.pt` /
+  `.pth`, by extension and by zip/pickle magic) are rejected without ever
+  being deserialized, and hostile header lengths/counts are rejected before
+  allocation. Tensor names and raw header JSON are never logged.
+- Generated PNGs are chunk-validated and rewritten with text/metadata chunks
+  stripped before they leave the per-job staging directory, so a shared image
+  file carries no prompt (defense in depth alongside the worker's
+  `--disable-image-metadata`).
+- Startup reconciliation deletes only inside `images\` / `images\.staging\`
+  (canonicalized, symlinks/reparse points never followed out) and sweeps only
+  exact-name `omnira-image-prompt-<uuid>` temp directories older than process
+  start -- the repo has no single-instance guard, so the age check is what
+  protects a concurrently running instance. Reconciliation logs counts only.
 
 ## 5. Network defaults
 

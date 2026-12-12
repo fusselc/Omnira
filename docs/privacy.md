@@ -26,6 +26,14 @@ Your model files are never copied, moved, or modified. Omnira references them
 where they already are, and removing a model from Omnira never deletes the
 file.
 
+Phase 7 image storage (Step 4; the Create feature itself is not shipped):
+finished images will live under `%LOCALAPPDATA%\Omnira\images\` with their
+generation prompts kept only in the local SQLite database. Before an image
+leaves its per-job staging directory, Omnira strips PNG text/metadata chunks,
+so a shared or copied image file carries no prompt. Local logs record only
+error codes, counts, sizes, and timings for image storage -- never prompts,
+tensor names, or file contents.
+
 ## Logs
 
 Local logs never contain your prompts or the assistant's responses. They
