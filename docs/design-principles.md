@@ -52,10 +52,12 @@ copy. Baseline set (refined during Phase 2 copy review):
 | `RuntimeFailedToStart` | The chat engine could not start. | Try again; if it keeps failing, check Advanced Diagnostics. |
 | `ModelFileMissing` | This model's file has moved or been deleted. | Locate the file again from the Models screen, or remove the entry. |
 | `ModelFormatInvalid` | This file does not look like a valid GGUF model. | Choose a different .gguf file. |
+| `ImageModelUnsupported` | This image model is not supported yet. | Choose an SD 1.x, SD 2.x, or SDXL image model. |
 | `ModelLoadFailed` | The model could not be loaded. | Try a smaller model, or check Advanced Diagnostics. |
 | `InsufficientMemory` | There is not enough memory to run this model. | Close other apps or try a smaller model. |
 | `GenerationCancelled` | Generation stopped. | (informational; partial response kept) |
 | `GenerationFailed` | The response could not be completed. | Try sending your message again. |
+| `OutputWriteFailed` | The image could not be saved. | Check available disk space and try again. |
 | `BackendUnavailable` | Omnira's engine is not responding. | Restart Omnira. |
 | `UnauthorizedLocalRequest` | A request was blocked for your security. | Restart Omnira if chat stops working. |
 | `UnknownRuntimeError` | Something unexpected went wrong. | Try again; details are in Advanced Diagnostics. |

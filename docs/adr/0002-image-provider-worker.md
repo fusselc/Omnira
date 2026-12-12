@@ -152,9 +152,10 @@ bundle UX before the pipeline is proven.
 ### D6. Variants and distribution
 
 - The installer bundles the **Vulkan** and **CPU (AVX2)** `sd-cli` variants.
-  As of upstream build `master-721` the zipped artifacts were about 40 MB and
-  20 MB respectively (about +60 MB to the download before installer
-  compression); the exact delta is re-measured when a release is pinned.
+  For the pinned `master-1218-1f84309` release (Step 2), the measured NSIS
+  installer delta is **+27.594 MiB** (see
+  [packaging-process-model.md](../packaging-process-model.md)); the delta is
+  re-measured whenever a release is pinned.
 - Variant order is Vulkan, then CPU; the working variant is recorded in config,
   mirroring the chat runtime.
 - The **CUDA** variant is about 336 MB zipped plus a separate CUDA runtime zip

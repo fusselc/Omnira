@@ -13,10 +13,12 @@ pub enum ErrorCode {
     RuntimeFailedToStart,
     ModelFileMissing,
     ModelFormatInvalid,
+    ImageModelUnsupported,
     ModelLoadFailed,
     InsufficientMemory,
     GenerationCancelled,
     GenerationFailed,
+    OutputWriteFailed,
     BackendUnavailable,
     UnauthorizedLocalRequest,
     UnknownRuntimeError,
@@ -77,6 +79,10 @@ fn friendly_copy(code: ErrorCode) -> (&'static str, &'static str) {
             "This file does not look like a valid GGUF model.",
             "Choose a different .gguf file.",
         ),
+        ErrorCode::ImageModelUnsupported => (
+            "This image model is not supported yet.",
+            "Choose an SD 1.x, SD 2.x, or SDXL image model.",
+        ),
         ErrorCode::ModelLoadFailed => (
             "The model could not be loaded.",
             "Try a smaller model, or check Advanced Diagnostics.",
@@ -92,6 +98,10 @@ fn friendly_copy(code: ErrorCode) -> (&'static str, &'static str) {
         ErrorCode::GenerationFailed => (
             "The response could not be completed.",
             "Try sending your message again.",
+        ),
+        ErrorCode::OutputWriteFailed => (
+            "The image could not be saved.",
+            "Check available disk space and try again.",
         ),
         ErrorCode::BackendUnavailable => (
             "Omnira's engine is not responding.",
@@ -117,5 +127,23 @@ impl From<rusqlite::Error> for AppError {
 impl From<std::io::Error> for AppError {
     fn from(e: std::io::Error) -> Self {
         AppError::new(ErrorCode::UnknownRuntimeError, Some(format!("io: {e}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_error_codes_have_friendly_copy() {
+        let unsupported = AppError::new(ErrorCode::ImageModelUnsupported, None);
+        assert_eq!(unsupported.code, ErrorCode::ImageModelUnsupported);
+        assert!(!unsupported.message.is_empty());
+        assert!(unsupported.suggested_action.contains("SDXL"));
+
+        let output = AppError::new(ErrorCode::OutputWriteFailed, None);
+        assert_eq!(output.code, ErrorCode::OutputWriteFailed);
+        assert!(!output.message.is_empty());
+        assert!(!output.suggested_action.is_empty());
     }
 }

@@ -110,6 +110,17 @@ pub struct RuntimeStatus {
     pub last_error: Option<crate::errors::AppError>,
 }
 
+/// Working image-runtime variant recorded in config. Phase 7 ships only
+/// Vulkan and CPU `sd-cli` variants (ADR 0002 D6); CUDA is deliberately not
+/// a member so a hand-edited `"cuda"` value cannot deserialize into the
+/// image preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageRuntimeVariant {
+    Vulkan,
+    Cpu,
+}
+
 /// Connection info the frontend needs for the direct chat path.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatEndpoint {
@@ -132,6 +143,10 @@ pub struct Settings {
     pub runtime_path_override: Option<String>,
     /// Recorded working runtime variant from a previous run.
     pub preferred_runtime_variant: Option<RuntimeVariant>,
+    /// Recorded working image runtime variant from a previous run.
+    /// Defaulted so settings files written by earlier builds still
+    /// deserialize (the container-level `#[serde(default)]` applies).
+    pub preferred_image_runtime_variant: Option<ImageRuntimeVariant>,
     /// Whether the first-run flow has completed.
     pub onboarding_complete: bool,
     /// Conversation reopened on the next launch. Defaulted so settings files
@@ -146,6 +161,7 @@ impl Default for Settings {
             theme: "dark".to_string(),
             runtime_path_override: None,
             preferred_runtime_variant: None,
+            preferred_image_runtime_variant: None,
             onboarding_complete: false,
             last_conversation_id: None,
         }

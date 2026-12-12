@@ -60,6 +60,13 @@ plain-language status ("Loading model...", "Generating...", "Running locally").
   `llama-server` (see [packaging-process-model.md](packaging-process-model.md)
   section 1), never written to the global environment.
 - Output path is a per-job staging directory chosen by the core (section 6).
+- The prompt and negative prompt are written to private per-job temp files
+  and passed with `--prompt-file` / `--negative-prompt-file` (both verified
+  in the spike); the prompt never appears in the process argument vector.
+  The files are deleted on every exit path (success, failure, cancel) via
+  an RAII guard in the supervisor.
+- The worker is always spawned with `--disable-image-metadata`, so saved
+  PNGs embed no prompt text (ADR 0002 D8; verified in the spike).
 - The worker opens **no listening socket**. There is no port and no API key in
   per-job mode.
 
@@ -67,11 +74,15 @@ plain-language status ("Loading model...", "Generating...", "Running locally").
 
 - Order: Vulkan, then CPU (AVX2). CUDA is added only after the Phase 6
   distribution decision (ADR 0002 D6).
-- The probe runs the pinned binary with a version/info argument and checks the
-  exit status and reported build. A variant that fails to start, or whose first
-  real job fails before sampling with a device/backend error, falls back once to
-  the next variant. The working variant is recorded in config, mirroring the
-  chat runtime.
+- The probe runs the pinned binary with `--version` and checks the exit
+  status. A variant that fails to start, or whose first real job fails
+  before sampling with a device/backend error, falls back once to the next
+  variant. The working variant is recorded in config as
+  `preferred_image_runtime_variant`, mirroring the chat runtime's
+  `preferred_runtime_variant` (a recorded CPU preference is tried first,
+  then Vulkan). Only the bundled `runtimes/sd-<variant>/sd-cli.exe` and dev
+  `binaries/sd-<variant>/sd-cli.exe` candidates count; a slot holding only
+  `.gitkeep` is not an installed runtime.
 - Generation is not offered (`image_generate` rejects with `RuntimeMissing` or
   `RuntimeFailedToStart`) until a variant has probed successfully.
 
@@ -86,20 +97,37 @@ plain-language status ("Loading model...", "Generating...", "Running locally").
 
 ### Progress
 
-- The core parses the pinned `sd-cli` progress line into `{step, total}` and
-  emits a `progress` event, throttled to at most about 10 events per second.
+- The Step 3 supervisor (`image_runtime.rs`) parses the pinned `sd-cli`
+  output into typed events: `loading`, `sampling {step, total, eta}`,
+  `decoding`, `saved`, and `complete`. Step 5 maps these onto the section 9
+  IPC event. Sampling events are forwarded throttled to at most about 10
+  per second (the final step always gets through).
+- Progress arrives as `\r`-delimited ANSI bars (`ESC[K` or a bare `[K` left
+  in captures) at two rates: `3.15s/it` for the first step, then `it/s`.
+  The parser is incremental (partial chunks split mid-line are buffered)
+  and tells tensor-load bars apart from sampling bars via the
+  `sampling started` line. There is no stall timeout: a cold first step
+  legitimately takes ~32 s on the spike host, and CPU generations run for
+  minutes.
 - All other stdout is discarded unread. stderr is kept only as a bounded
-  (4 KiB) tail for classifying failures, and it is never logged verbatim because
-  it may echo the prompt (section 8).
-- The progress parser is covered by fixture tests per pinned build; a format
-  change fails CI, not users.
+  (4 KiB, oldest dropped) tail for classifying failures into a small enum
+  (missing runtime, model load failure, out of memory, backend-init
+  failure, output-write failure, unknown), and it is never logged verbatim
+  because it may echo the prompt (section 8).
+- The progress parser is covered by fixture tests using the spike's
+  verbatim lines per pinned build; a format change fails CI, not users.
 
 ### Cancellation
 
 - `image_cancel` terminates the worker process. The target is that the
-  process is gone and the job is `cancelled` within **2 seconds**.
+  process is gone and the job is `cancelled` within **2 seconds** (the
+  supervisor terminates the process and confirms exit, bounded by 2 s; the
+  spike measured 284-660 ms).
 - The job's staging directory is removed. No partial image is kept.
-- Cancellation during **Loading** behaves the same way.
+- The per-job prompt files are deleted on cancel (and on every other exit
+  path) by the supervisor's RAII guard.
+- Cancellation during **Loading** behaves the same way. Cancelling is
+  idempotent: setting the cancel token more than once is a no-op.
 
 ### Future server mode (not shipped)
 
@@ -120,23 +148,29 @@ v1 request fields (validated in the Rust core before spawn):
 | `model_id` | Image model registry id; must exist, be present on disk, and be a supported architecture |
 | `prompt` | Required, non-empty |
 | `negative_prompt` | Optional |
-| `width`, `height` | Multiples of 64; bounded per architecture (defaults: 512 for SD 1.x/2.x, 1024 for SDXL) |
-| `steps` | Bounded; architecture-specific defaults (Turbo variants use few steps) |
-| `cfg_scale` | Bounded |
-| `seed` | Optional; random when absent, and the used seed is recorded |
-| `sampler` | Restricted to an allowlist supported by the pinned build |
+| `width`, `height` | Multiples of 64; bounded per architecture (defaults: 512 for SD 1.x/2.x, 1024 for SDXL). The Step 3 supervisor enforces the wider floor (multiples of 8, 64..=2048) before spawn; per-architecture multiples-of-64 bounds land with Steps 4/6 |
+| `steps` | Bounded (supervisor: 1..=100); architecture-specific defaults (Turbo variants use few steps) |
+| `cfg_scale` | Bounded (supervisor: 0..=30, finite) |
+| `seed` | Optional; random when absent (generated by the supervisor inside `0..=i32::MAX` so the used seed is known), and the used seed is recorded |
+| `sampler` | Restricted to an allowlist supported by the pinned build (the supervisor carries the pinned build's `--help` sampling-method list) |
 
 Arguments are passed to `sd-cli` as a discrete argument vector, never through
-a shell. The spike checks for a prompt-file option to keep the prompt out of
-the process command line (ADR 0002 tradeoffs).
+a shell. Prompts travel via `--prompt-file` / `--negative-prompt-file`
+(verified in the spike) and `--disable-image-metadata` is always passed,
+which resolves the ADR 0002 tradeoff about the prompt appearing in the
+process command line: it never does.
 
 ## 5. Error taxonomy
 
 Image errors use the same shared taxonomy as [chat-provider.md](chat-provider.md)
 section 6: every user-facing failure maps to exactly one code, carrying an
 internal code, a friendly message, a suggested action, technical detail for
-Advanced Diagnostics, and a log entry. Friendly copy for the new codes is added
-to `docs/design-principles.md` in the PR that introduces them.
+Advanced Diagnostics, and a log entry. The two Phase 7 codes below were
+introduced in the Rust taxonomy (and `docs/design-principles.md`) by the
+Step 3 supervisor PR; their friendly copy lives in `errors.rs` and is
+mirrored in `src/lib/ipc.ts`. Out-of-range generate requests rejected by
+supervisor validation before spawn map to `GenerationFailed` with the
+offending field named in the prompt-free detail.
 
 | Code | Meaning in image context | Normalized by |
 |---|---|---|
@@ -144,12 +178,12 @@ to `docs/design-principles.md` in the PR that introduces them.
 | `RuntimeFailedToStart` | No variant probed successfully, or spawn failed | Rust core |
 | `ModelFileMissing` | Registered image model file moved or deleted | Rust core |
 | `ModelFormatInvalid` | Header sniff failed (not safetensors/GGUF, corrupt, or excluded format such as `.ckpt`) | Rust core |
-| `ImageModelUnsupported` (new) | Valid file, but the architecture is outside v1 scope (for example FLUX, SD3) | Rust core |
+| `ImageModelUnsupported` | Valid file, but the architecture is outside v1 scope (for example FLUX, SD3) | Rust core |
 | `ModelLoadFailed` | Worker started but could not load the model | Rust core |
 | `InsufficientMemory` | Worker failed with GPU or system memory exhaustion | Rust core |
 | `GenerationCancelled` | User cancelled the job | Rust core |
 | `GenerationFailed` | Worker failed after sampling began | Rust core |
-| `OutputWriteFailed` (new) | Output could not be written, stripped, or moved (disk full, permissions) | Rust core |
+| `OutputWriteFailed` | Output could not be written, stripped, or moved (disk full, permissions) | Rust core |
 | `BackendUnavailable` | Rust core or image subsystem not reachable when expected | Rust core |
 | `UnauthorizedLocalRequest` | Server mode only (not shipped) | Rust core |
 | `UnknownRuntimeError` | Anything unclassified | Rust core |

@@ -21,6 +21,7 @@ let settings: Settings = {
   theme: "dark",
   runtime_path_override: null,
   preferred_runtime_variant: null,
+  preferred_image_runtime_variant: null,
   onboarding_complete: false,
   last_conversation_id: null,
 };
