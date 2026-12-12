@@ -54,6 +54,14 @@ use crate::types::{
 /// data URL.
 pub const MAX_IMAGE_READ_BYTES: u64 = 32 << 20;
 
+/// Bound for joining the active job task during app shutdown. The
+/// window-event handler runs `shutdown()` under `block_on` on the UI
+/// thread, so this is the documented worst-case UI-thread wait for the
+/// image side (the supervisor's own cancel-confirm is 2s; a runner that
+/// ignores its cancel token is aborted at this bound, and the Job
+/// Object remains the backstop for the worker process itself).
+pub const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Sink for IPC job events (the Tauri `app.emit` in production, a capture
 /// vector in tests).
 pub type ImageEventSink = Arc<dyn Fn(ImageJobIpcEvent) + Send + Sync>;
@@ -134,6 +142,9 @@ struct Inner {
     /// one. Ids are inserted at claim time, so the active job's id is
     /// covered too.
     used_job_ids: std::collections::HashSet<String>,
+    /// Set by `shutdown()`: new claims reject, and a `start()` still in
+    /// its pre-spawn prep must not spawn into a tearing-down app.
+    shutdown_requested: bool,
     probed_variant: Option<ImageRuntimeVariant>,
     last_probe_error: Option<AppError>,
 }
@@ -197,6 +208,12 @@ impl ImageJobManager {
             return Err(AppError::new(
                 ErrorCode::BackendUnavailable,
                 Some("image storage reconciliation has not completed".into()),
+            ));
+        }
+        if inner.shutdown_requested {
+            return Err(AppError::new(
+                ErrorCode::BackendUnavailable,
+                Some("image job manager is shutting down".into()),
             ));
         }
         if inner.used_job_ids.contains(job_id) {
@@ -454,6 +471,21 @@ impl ImageJobManager {
             }
         };
 
+        // Shutdown during prep (slot claimed, handle not yet stored):
+        // refuse the spawn instead of starting a worker into a
+        // tearing-down app. This job's staging was created by prep
+        // above and is ours alone (the claim is exclusive), so removing
+        // it here cannot touch another job's staging. No sink/event
+        // exists yet, matching every other pre-spawn rejection.
+        if self.lock().shutdown_requested {
+            remove_staging_dir(&deps.staging_root, &job_id);
+            self.release_claim(&job_id);
+            return Err(AppError::new(
+                ErrorCode::GenerationCancelled,
+                Some("image job manager is shutting down".into()),
+            ));
+        }
+
         let sink = sink_factory(job_id.clone());
         // Guards are constructed synchronously here, before the spawn: an
         // abort before the task's first poll drops the unstarted future,
@@ -520,32 +552,69 @@ impl ImageJobManager {
         }
     }
 
-    /// App shutdown: cancel the active job and confirm its task (and thus
-    /// the supervised worker, which `run_job` reaps before returning) is
-    /// gone. The Job Object remains the backstop if this times out.
+    /// App shutdown: flag the manager, cancel the active job, and
+    /// confirm its task (and thus the supervised worker, which `run_job`
+    /// reaps before returning) is gone -- bounded by
+    /// `SHUTDOWN_JOIN_TIMEOUT`, then abort (the terminal guard emits
+    /// exactly one `failed` and clears the slot on abort). The Job
+    /// Object remains the backstop if this times out.
+    ///
+    /// A job still in pre-spawn prep has no handle yet: polling (lock
+    /// released between polls, never held across an await) waits for
+    /// either its handle to appear, the slot to clear at the pre-spawn
+    /// shutdown check in `start`, or the deadline. Called from the
+    /// window-event handler under `block_on`, so total time here is the
+    /// UI-thread bound its caller documents.
     pub async fn shutdown(&self) {
-        let (cancel, handle) = {
+        let target: Option<String> = {
             let mut inner = self.lock();
-            match inner.active.as_mut() {
-                Some(active) => (
-                    Some(active.cancel.clone()),
-                    active.handle.take(),
-                ),
-                None => (None, None),
+            inner.shutdown_requested = true;
+            match inner.active.as_ref() {
+                Some(active) => Some(active.job_id.clone()),
+                None => None,
             }
         };
-        if let Some(cancel) = cancel {
-            cancel.cancel();
-        }
-        if let Some(mut handle) = handle {
-            if tokio::time::timeout(Duration::from_secs(5), &mut handle)
-                .await
-                .is_err()
-            {
-                logging::error("image.job_shutdown_timeout", "code=UnknownRuntimeError");
-                handle.abort();
-                let _ = handle.await;
+        let Some(target) = target else {
+            return;
+        };
+        {
+            let inner = self.lock();
+            if matches!(&inner.active, Some(a) if a.job_id == target) {
+                if let Some(active) = inner.active.as_ref() {
+                    active.cancel.cancel();
+                }
             }
+        }
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_JOIN_TIMEOUT;
+        loop {
+            let handle = {
+                let mut inner = self.lock();
+                match inner.active.as_mut() {
+                    Some(active) if active.job_id == target => active.handle.take(),
+                    _ => None,
+                }
+            };
+            if let Some(mut handle) = handle {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if tokio::time::timeout(remaining, &mut handle).await.is_err() {
+                    logging::error("image.job_shutdown_timeout", "code=UnknownRuntimeError");
+                    handle.abort();
+                    let _ = handle.await;
+                }
+                break;
+            }
+            let still_active = {
+                let inner = self.lock();
+                matches!(&inner.active, Some(a) if a.job_id == target)
+            };
+            if !still_active {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                logging::error("image.job_shutdown_timeout", "code=UnknownRuntimeError");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 }
@@ -1938,6 +2007,302 @@ mod tests {
             "abort must surface as failed: {done:?}"
         );
         assert!(!manager.is_active());
+        cleanup(&fx.root);
+    }
+
+    // -- shutdown -------------------------------------------------------------
+    //
+    // The window-destroyed handler in lib.rs calls `shutdown()` under a
+    // `block_on` on the UI thread, so it must finish within its bound,
+    // must not hold the slot lock while awaiting, and must leave exactly
+    // one terminal emitted with the slot cleared. Fake runners stand in
+    // for `sd-cli` phases: `runner_blocking` is loading, the sampling
+    // runner is mid-sampling, the gated runner below has finished the
+    // worker and is held just before finalize, and the gated probe is
+    // the pre-spawn prep phase (slot claimed, handle not yet stored).
+
+    async fn wait_handle_stored(manager: &ImageJobManager) {
+        for _ in 0..200 {
+            {
+                let inner = manager.lock();
+                if matches!(&inner.active, Some(a) if a.handle.is_some()) {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("job handle never stored");
+    }
+
+    #[tokio::test]
+    async fn shutdown_with_no_job_is_noop_and_idempotent() {
+        let manager = ImageJobManager::new(true);
+        manager.shutdown().await;
+        manager.shutdown().await;
+        assert!(!manager.is_active());
+        // A later start is refused (shutting down), never spawned.
+        let fx = fixture("shutdown-no-job");
+        let runner_calls = Arc::new(AtomicUsize::new(0));
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let err = manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_success(runner_calls.clone()),
+                ),
+                ipc_request(&fx.model_id),
+                sink_factory(events.clone()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::BackendUnavailable);
+        assert_eq!(runner_calls.load(Ordering::SeqCst), 0);
+        assert!(events.lock().unwrap().is_empty());
+        cleanup(&fx.root);
+    }
+
+    #[tokio::test]
+    async fn shutdown_while_loading_cancels_clears_slot_and_staging() {
+        let fx = fixture("shutdown-loading");
+        let manager = ImageJobManager::new(true);
+        let runner_calls = Arc::new(AtomicUsize::new(0));
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let job_id = manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_blocking(runner_calls.clone()),
+                ),
+                ipc_request(&fx.model_id),
+                sink_factory(events.clone()),
+            )
+            .await
+            .unwrap();
+        wait_runner_started(&runner_calls).await;
+        wait_handle_stored(&manager).await;
+
+        let started = tokio::time::Instant::now();
+        manager.shutdown().await;
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "shutdown must stay inside its bound: {:?}",
+            started.elapsed()
+        );
+        let done = wait_terminal(&events).await;
+        assert_eq!(kinds(&done), vec!["queued", "loading", "cancelled"]);
+        assert_eq!(terminal_count(&done), 1);
+        assert!(!manager.is_active(), "slot cleared");
+        assert!(!fx.staging_root.join(&job_id).exists(), "staging removed");
+        cleanup(&fx.root);
+    }
+
+    #[tokio::test]
+    async fn shutdown_while_sampling_cancels_clears_slot_and_staging() {
+        let fx = fixture("shutdown-sampling");
+        let manager = ImageJobManager::new(true);
+        let runner_calls = Arc::new(AtomicUsize::new(0));
+        let sampling_runner: RunnerFn = {
+            let runner_calls = runner_calls.clone();
+            Arc::new(move |ctx: RunCtx| {
+                runner_calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    (ctx.on_event)(ImageJobEvent::Loading);
+                    (ctx.on_event)(ImageJobEvent::Sampling {
+                        step: 1,
+                        total: 20,
+                        eta: Some("00:03".to_string()),
+                    });
+                    loop {
+                        if ctx.cancel.is_cancelled() {
+                            return Err(AppError::new(
+                                ErrorCode::GenerationCancelled,
+                                None,
+                            ));
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+            })
+        };
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let job_id = manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    sampling_runner,
+                ),
+                ipc_request(&fx.model_id),
+                sink_factory(events.clone()),
+            )
+            .await
+            .unwrap();
+        wait_runner_started(&runner_calls).await;
+        wait_handle_stored(&manager).await;
+
+        manager.shutdown().await;
+        let done = wait_terminal(&events).await;
+        assert_eq!(
+            kinds(&done),
+            vec!["queued", "loading", "progress", "cancelled"]
+        );
+        assert_eq!(terminal_count(&done), 1);
+        assert!(!manager.is_active(), "slot cleared");
+        assert!(!fx.staging_root.join(&job_id).exists(), "staging removed");
+        assert!(fx.storage.list_images(&fx.images_dir).unwrap().is_empty());
+        cleanup(&fx.root);
+    }
+
+    #[tokio::test]
+    async fn shutdown_after_worker_done_before_finalize_emits_one_terminal() {
+        // Runner has written the staged PNG and is held just before
+        // returning its outcome (the manager's finalize threshold).
+        // Shutdown lands here: after the gate opens the outcome is Ok
+        // but the cancel token is set, so the job must end cancelled
+        // with no finalized image -- never a completed after shutdown,
+        // never a second terminal.
+        let fx = fixture("shutdown-finalizing");
+        let manager = ImageJobManager::new(true);
+        let runner_calls = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let gated_runner: RunnerFn = {
+            let runner_calls = runner_calls.clone();
+            let gate = gate.clone();
+            Arc::new(move |ctx: RunCtx| {
+                runner_calls.fetch_add(1, Ordering::SeqCst);
+                let gate = gate.clone();
+                Box::pin(async move {
+                    (ctx.on_event)(ImageJobEvent::Loading);
+                    (ctx.on_event)(ImageJobEvent::Decoding);
+                    (ctx.on_event)(ImageJobEvent::Saved);
+                    if let Some(parent) = ctx.request.output_path.parent() {
+                        std::fs::create_dir_all(parent).unwrap();
+                    }
+                    std::fs::write(
+                        &ctx.request.output_path,
+                        synthetic_png(ctx.request.width, ctx.request.height),
+                    )
+                    .unwrap();
+                    gate.notified().await;
+                    Ok(ImageJobOutcome {
+                        variant: Cpu,
+                        seed: 42,
+                        output_path: ctx.request.output_path.clone(),
+                        duration: Duration::from_millis(1),
+                    })
+                })
+            })
+        };
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let job_id = manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    gated_runner,
+                ),
+                ipc_request(&fx.model_id),
+                sink_factory(events.clone()),
+            )
+            .await
+            .unwrap();
+        wait_runner_started(&runner_calls).await;
+        wait_handle_stored(&manager).await;
+
+        let shutdown_task = tokio::spawn({
+            let manager = manager.clone();
+            async move { manager.shutdown().await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        gate.notify_one();
+        shutdown_task.await.unwrap();
+
+        let done = wait_terminal(&events).await;
+        assert_eq!(kinds(&done), vec!["queued", "loading", "cancelled"]);
+        assert_eq!(terminal_count(&done), 1);
+        assert!(!manager.is_active(), "slot cleared");
+        assert!(!fx.staging_root.join(&job_id).exists(), "staging removed");
+        assert!(
+            fx.storage.list_images(&fx.images_dir).unwrap().is_empty(),
+            "cancelled during shutdown must not finalize"
+        );
+        cleanup(&fx.root);
+    }
+
+    #[tokio::test]
+    async fn shutdown_during_prep_prevents_spawn_and_clears_slot() {
+        // Slot claimed, probe still gated (handle not yet stored): the
+        // old shutdown returned immediately here, after which start()
+        // spawned the job into a tearing-down app. Shutdown must wait
+        // (bounded) for prep to resolve, and the pre-spawn check must
+        // refuse the spawn: no runner call, no events, no staging left,
+        // slot cleared.
+        let fx = fixture("shutdown-prep");
+        let manager = ImageJobManager::new(true);
+        let probe_calls = Arc::new(AtomicUsize::new(0));
+        let runner_calls = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let gated_probe: ProbeFn = {
+            let probe_calls = probe_calls.clone();
+            let gate = gate.clone();
+            Arc::new(move || {
+                probe_calls.fetch_add(1, Ordering::SeqCst);
+                let gate = gate.clone();
+                Box::pin(async move {
+                    gate.notified().await;
+                    Ok(Cpu)
+                })
+            })
+        };
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let model_id = fx.model_id.clone();
+        let start_task = tokio::spawn({
+            let manager = manager.clone();
+            let deps = deps(
+                &fx,
+                gated_probe,
+                runner_success(runner_calls.clone()),
+            );
+            let events = events.clone();
+            async move {
+                manager
+                    .start(deps, ipc_request(&model_id), sink_factory(events))
+                    .await
+            }
+        });
+        for _ in 0..200 {
+            if probe_calls.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(probe_calls.load(Ordering::SeqCst), 1, "prep reached probe");
+        assert!(manager.is_active(), "slot claimed during prep");
+
+        let shutdown_task = tokio::spawn({
+            let manager = manager.clone();
+            async move { manager.shutdown().await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !shutdown_task.is_finished(),
+            "shutdown must wait for the claimed prep, not return early"
+        );
+        gate.notify_one();
+
+        let err = start_task.await.unwrap().unwrap_err();
+        assert_eq!(err.code, ErrorCode::GenerationCancelled);
+        shutdown_task.await.unwrap();
+        assert_eq!(runner_calls.load(Ordering::SeqCst), 0, "nothing spawned");
+        assert!(events.lock().unwrap().is_empty(), "no events emitted");
+        assert!(!manager.is_active(), "slot cleared");
+        assert_eq!(
+            std::fs::read_dir(&fx.staging_root).unwrap().count(),
+            0,
+            "prep staging cleaned up"
+        );
         cleanup(&fx.root);
     }
 
