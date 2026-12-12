@@ -166,6 +166,28 @@ fn runtime_binary(
 
     let dir_name = variant_dir_name(variant);
 
+    runtime_binary_candidates(resource_dir, variant)
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            AppError::new(
+                ErrorCode::RuntimeMissing,
+                Some(format!("no {dir_name} llama-server.exe found")),
+            )
+        })
+}
+
+/// Candidate exe paths for a variant slot, in preference order: bundled
+/// `runtimes/<variant>/` resources first, then the dev `binaries/<variant>/`
+/// layout. Every candidate is the `llama-server.exe` file itself — slot
+/// presence is never inferred from the directory existing (the tracked
+/// `.gitkeep` placeholders keep fresh-checkout resource dirs present for
+/// tauri-build without counting as an installed runtime).
+fn runtime_binary_candidates(
+    resource_dir: Option<&PathBuf>,
+    variant: RuntimeVariant,
+) -> Vec<PathBuf> {
+    let dir_name = variant_dir_name(variant);
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(res) = resource_dir {
         candidates.push(res.join("runtimes").join(dir_name).join("llama-server.exe"));
@@ -177,13 +199,7 @@ fn runtime_binary(
             .join(dir_name)
             .join("llama-server.exe"),
     );
-
-    candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
-        AppError::new(
-            ErrorCode::RuntimeMissing,
-            Some(format!("no {dir_name} llama-server.exe found")),
-        )
-    })
+    candidates
 }
 
 /// Reserve a free loopback port (Decision 12): bind port 0, read the assigned
@@ -1184,6 +1200,65 @@ mod tests {
             variant_selection_order(None, cuda_candidate(false, true)),
             vec![RuntimeVariant::Vulkan, RuntimeVariant::Cpu]
         );
+    }
+
+    #[test]
+    fn gitkeep_only_slot_is_not_an_installed_runtime() {
+        // Layout shipped on a fresh clone / in the installer when no
+        // binaries were fetched: runtimes/<variant>/ contains only the
+        // tracked .gitkeep placeholder. The probe must look for the exe
+        // file, so no variant counts as installed from the directory alone.
+        let root = std::env::temp_dir().join(format!("omnira-slot-probe-{}", uuid::Uuid::new_v4()));
+        for variant in [
+            RuntimeVariant::Cuda,
+            RuntimeVariant::Vulkan,
+            RuntimeVariant::Cpu,
+        ] {
+            let dir = root.join("runtimes").join(variant_dir_name(variant));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(".gitkeep"), "").unwrap();
+        }
+
+        for variant in [
+            RuntimeVariant::Cuda,
+            RuntimeVariant::Vulkan,
+            RuntimeVariant::Cpu,
+        ] {
+            let candidates = runtime_binary_candidates(Some(&root), variant);
+            assert!(
+                candidates
+                    .iter()
+                    .all(|p| p.file_name().map(|n| n == "llama-server.exe").unwrap_or(false)),
+                "{variant:?} candidates must be exe paths, never the directory"
+            );
+            assert_eq!(
+                candidates[0],
+                root.join("runtimes")
+                    .join(variant_dir_name(variant))
+                    .join("llama-server.exe")
+            );
+            assert!(
+                !candidates[0].is_file(),
+                "{variant:?} with only .gitkeep must not count as installed"
+            );
+        }
+        // The CUDA gate therefore stays closed and selection is Vulkan -> CPU.
+        let cuda_candidates = runtime_binary_candidates(Some(&root), RuntimeVariant::Cuda);
+        assert!(!cuda_candidate(cuda_candidates[0].is_file(), true));
+        assert_eq!(
+            variant_selection_order(None, cuda_candidate(cuda_candidates[0].is_file(), true)),
+            vec![RuntimeVariant::Vulkan, RuntimeVariant::Cpu]
+        );
+
+        // Creating the exe flips the bundled candidate to installed-for-real.
+        let cuda_exe = root.join("runtimes").join("cuda").join("llama-server.exe");
+        std::fs::write(&cuda_exe, "").unwrap();
+        assert_eq!(
+            runtime_binary(Some(&root), None, RuntimeVariant::Cuda).unwrap(),
+            cuda_exe
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
