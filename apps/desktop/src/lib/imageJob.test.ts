@@ -200,7 +200,7 @@ describe("mock image backend", () => {
     for (const bad of [
       valid.toUpperCase(),
       `{${valid}}`,
-      valid.replaceAll("-", ""),
+      valid.split("-").join(""),
       "../escape",
       "a/b",
       "",
