@@ -4,6 +4,7 @@ mod config;
 mod diagnostics;
 pub mod errors;
 pub mod gguf;
+pub mod image_runtime;
 mod logging;
 mod paths;
 mod process;

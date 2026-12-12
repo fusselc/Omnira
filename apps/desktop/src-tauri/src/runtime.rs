@@ -47,7 +47,7 @@ pub const ENGINE_LABEL: &str = "llama.cpp";
 /// console-subsystem child (llama-server.exe) spawned from a GUI process opens
 /// a visible console window (Windows Terminal on Windows 11) for every attempt.
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Child-only Vulkan loader filters. Overlay tools (Discord, Steam, RTSS,
 /// OBS, Overwolf) register implicit layers globally; the loader injects them
@@ -389,19 +389,26 @@ fn server_args(port: u16, api_key: &str, model_path: &str, ctx_size: u64) -> Vec
     ]
 }
 
+/// Child-only Vulkan loader layer isolation, shared by the chat and image
+/// workers (docs/packaging-process-model.md section 1). The variables are
+/// set on the child process only, never the global environment.
+pub(crate) fn apply_vulkan_layer_isolation(cmd: &mut Command) {
+    cmd.env("VK_LOADER_LAYERS_DISABLE", VK_LOADER_LAYERS_DISABLE_VALUE)
+        .env("VK_LOADER_LAYERS_ENABLE", VK_LOADER_LAYERS_ENABLE_VALUE);
+    logging::info(
+        "runtime.vulkan_layer_isolation",
+        "VK_LOADER_LAYERS_DISABLE=~implicit~ VK_LOADER_LAYERS_ENABLE=*optimus*",
+    );
+}
+
 fn build_command(binary: &PathBuf, args: &[String]) -> Command {
     let mut cmd = Command::new(binary);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env("VK_LOADER_LAYERS_DISABLE", VK_LOADER_LAYERS_DISABLE_VALUE)
-        .env("VK_LOADER_LAYERS_ENABLE", VK_LOADER_LAYERS_ENABLE_VALUE);
-    logging::info(
-        "runtime.vulkan_layer_isolation",
-        "VK_LOADER_LAYERS_DISABLE=~implicit~ VK_LOADER_LAYERS_ENABLE=*optimus*",
-    );
+        .kill_on_drop(true);
+    apply_vulkan_layer_isolation(&mut cmd);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd

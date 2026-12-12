@@ -21,10 +21,12 @@ export type ErrorCode =
   | "RuntimeFailedToStart"
   | "ModelFileMissing"
   | "ModelFormatInvalid"
+  | "ImageModelUnsupported"
   | "ModelLoadFailed"
   | "InsufficientMemory"
   | "GenerationCancelled"
   | "GenerationFailed"
+  | "OutputWriteFailed"
   | "BackendUnavailable"
   | "UnauthorizedLocalRequest"
   | "UnknownRuntimeError";
@@ -120,10 +122,13 @@ export interface ChatEndpoint {
   context_chars_budget: number;
 }
 
+export type ImageRuntimeVariant = "vulkan" | "cpu";
+
 export interface Settings {
   theme: string;
   runtime_path_override: string | null;
   preferred_runtime_variant: RuntimeVariant | null;
+  preferred_image_runtime_variant: ImageRuntimeVariant | null;
   onboarding_complete: boolean;
   last_conversation_id: string | null;
 }

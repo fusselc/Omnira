@@ -95,9 +95,14 @@ is pruned (ADR 0002 D3 ships no listening server). Tauri maps
 `binaries/sd-vulkan` -> `runtimes/sd-vulkan` and `binaries/sd-cpu` ->
 `runtimes/sd-cpu`. The upstream CUDA 12 sd artifacts from the same release
 are reference-only (measured in the spike evidence, ~1 GB combined) and are
-not fetched; they follow the Phase 6 distribution decision above. No agent
-code consumes these resources yet — the Phase 7 Step 3 supervisor will probe
-Vulkan, then CPU, and record the working variant in config.
+not fetched; they follow the Phase 6 distribution decision above. The Phase
+7 Step 3 supervisor (`image_runtime.rs`, Rust core only, not yet wired to
+IPC) resolves `runtimes/sd-<variant>/sd-cli.exe` bundled resources first,
+then the dev `binaries/sd-<variant>/` layout, probes with `--version`
+(Vulkan, then CPU, respecting the recorded working variant), and spawns
+per-job workers into the Job Object with `CREATE_NO_WINDOW` and the Vulkan
+layer filters from section 1. A slot holding only `.gitkeep` never counts
+as installed.
 
 NSIS installer size delta (measured 2026-12-11 on this branch, two Tauri
 builds of identical code with the CUDA slot empty in both; only the sd
