@@ -1799,6 +1799,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn completed_emitted_only_after_final_file_exists() {
+        // Supervisor Decoding/Saved/Complete are dropped by the mapping;
+        // the one IPC terminal that completes must observe the finalized
+        // row + file already on disk at emit time, never before.
+        let fx = fixture("completed-ordering");
+        let manager = ImageJobManager::new(true);
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let observed: Arc<Mutex<Vec<(usize, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+        let factory: ImageSinkFactory = {
+            let events = events.clone();
+            let observed = observed.clone();
+            let storage = fx.storage.clone();
+            let images_dir = fx.images_dir.clone();
+            Arc::new(move |_job_id: String| {
+                let events = events.clone();
+                let observed = observed.clone();
+                let storage = storage.clone();
+                let images_dir = images_dir.clone();
+                Arc::new(move |ev: ImageJobIpcEvent| {
+                    if matches!(ev, ImageJobIpcEvent::Completed { .. }) {
+                        let listed = storage.list_images(&images_dir).unwrap();
+                        let exists = listed
+                            .first()
+                            .map(|e| images_dir.join(&e.file_name).is_file())
+                            .unwrap_or(false);
+                        observed.lock().unwrap().push((listed.len(), exists));
+                    }
+                    events.lock().unwrap().push(ev);
+                }) as ImageEventSink
+            })
+        };
+        manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_success(Arc::new(AtomicUsize::new(0))),
+                ),
+                ipc_request(&fx.model_id),
+                factory,
+            )
+            .await
+            .unwrap();
+        let done = wait_terminal(&events).await;
+        assert_eq!(
+            kinds(&done),
+            vec!["queued", "loading", "progress", "completed"],
+            "Decoding/Saved must never surface as IPC events"
+        );
+        assert_eq!(terminal_count(&done), 1);
+        assert_eq!(
+            *observed.lock().unwrap(),
+            vec![(1, true)],
+            "at completed emit time the row and final file must exist"
+        );
+        cleanup(&fx.root);
+    }
+
+    #[tokio::test]
     async fn second_generate_while_active_rejected_and_spawns_nothing() {
         let fx = fixture("active-reject");
         let manager = ImageJobManager::new(true);
