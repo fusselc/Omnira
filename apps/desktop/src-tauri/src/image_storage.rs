@@ -720,6 +720,17 @@ fn image_file_present(images_dir: &Path, file_name: &str) -> bool {
     }
 }
 
+/// Resolve a stored `file_name` to its path directly inside `images_dir`,
+/// refusing any name that is not a single simple relative component (the
+/// same validation deletion applies). Step 5's `image_read` uses this so a
+/// tampered row can never aim a read outside `images\`.
+pub fn resolve_image_file_path(images_dir: &Path, file_name: &str) -> Result<PathBuf, AppError> {
+    if !is_simple_file_name(file_name) {
+        return Err(output_failed("stored image file name is unsafe"));
+    }
+    Ok(images_dir.join(file_name))
+}
+
 /// Best-effort removal of one image file. Returns false (file left behind
 /// for startup reconciliation) when the path is unsafe (outside
 /// `images_dir`), is a symlink/reparse point, is not a regular file, or

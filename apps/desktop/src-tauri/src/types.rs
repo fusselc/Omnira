@@ -235,6 +235,83 @@ pub enum ImageRuntimeVariant {
     Cpu,
 }
 
+/// Snapshot of the image runtime (`image-provider.md` section 9). This is
+/// the only image IPC surface that names a variant (Advanced Diagnostics
+/// only); job events and image entries never carry process detail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageRuntimeStatus {
+    /// A variant probed successfully in this app session.
+    pub available: bool,
+    /// The working variant recorded for this session, if any.
+    pub variant: Option<ImageRuntimeVariant>,
+    /// Why the fallback engaged on the last probe failure, if known.
+    pub fallback_reason: Option<String>,
+    /// Last probe failure, normalized; `None` after a successful probe.
+    pub last_error: Option<crate::errors::AppError>,
+}
+
+/// One `image_generate` request as sent by the webview (section 4/9). The
+/// registry `model_id` is resolved to a file path in the Rust core; the
+/// prompt travels only to the worker's private prompt files, never to argv,
+/// logs, or errors. `job_id` is optional: when the client supplies a
+/// canonical UUID it is used as-is (mirroring the client-generated
+/// `chat-stream:{stream_id}` pattern, so the webview can subscribe to
+/// `image-job:{job_id}` before invoking); otherwise the core generates one.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageGenerateIpcRequest {
+    #[serde(default)]
+    pub job_id: Option<String>,
+    pub model_id: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub negative_prompt: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub steps: u32,
+    pub cfg_scale: f64,
+    #[serde(default)]
+    pub seed: Option<i64>,
+    #[serde(default)]
+    pub sampler: Option<String>,
+}
+
+impl std::fmt::Debug for ImageGenerateIpcRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageGenerateIpcRequest")
+            .field("job_id", &self.job_id)
+            .field("model_id", &self.model_id)
+            .field("prompt", &"<redacted>")
+            .field(
+                "negative_prompt",
+                &self.negative_prompt.as_ref().map(|_| "<redacted>"),
+            )
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("steps", &self.steps)
+            .field("cfg_scale", &self.cfg_scale)
+            .field("seed", &self.seed)
+            .field("sampler", &self.sampler)
+            .finish()
+    }
+}
+
+/// Job events on `image-job:{job_id}` (section 9). The supervisor's
+/// `Decoding`/`Saved`/`Complete` events have no contract kind: they are
+/// dropped by the IPC layer, and `completed` is emitted only after the
+/// staged PNG has been finalized into `images\`. Carries no prompt text,
+/// paths, ports, or process detail.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ImageJobIpcEvent {
+    Queued,
+    Loading,
+    Progress { step: u32, total: u32 },
+    Completed { image_id: String },
+    Cancelled,
+    Failed { error: crate::errors::AppError },
+}
+
 /// Connection info the frontend needs for the direct chat path.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatEndpoint {

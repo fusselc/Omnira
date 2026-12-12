@@ -1,0 +1,210 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ImageGenerateRequest, ImageJobEvent } from "./ipc";
+import {
+  initialImageJobState,
+  reduceImageJobEvent,
+  type ImageJobUiState,
+} from "./imageJob";
+import { mockInvoke, subscribeMockImageJob } from "./mock";
+
+const ERROR = {
+  code: "GenerationFailed" as const,
+  message: "The response could not be completed.",
+  suggested_action: "Try sending your message again.",
+  detail: "fake failure",
+};
+
+function requestFor(modelId: string, jobId?: string): ImageGenerateRequest {
+  return {
+    jobId,
+    modelId,
+    prompt: "a secret purple elephant",
+    width: 512,
+    height: 512,
+    steps: 20,
+    cfgScale: 7,
+    seed: 42,
+    sampler: "euler_a",
+  };
+}
+
+function kinds(events: ImageJobEvent[]): string[] {
+  return events.map((e) => e.kind);
+}
+
+function terminalCount(events: ImageJobEvent[]): number {
+  return events.filter((e) =>
+    e.kind === "completed" || e.kind === "cancelled" || e.kind === "failed",
+  ).length;
+}
+
+async function waitForTerminal(events: ImageJobEvent[]): Promise<void> {
+  await vi.waitFor(
+    () => {
+      if (terminalCount(events) < 1) throw new Error("no terminal yet");
+    },
+    { timeout: 2000, interval: 5 },
+  );
+}
+
+describe("reduceImageJobEvent", () => {
+  it("walks queued -> loading -> progress -> completed", () => {
+    let state: ImageJobUiState = initialImageJobState();
+    state = reduceImageJobEvent(state, { kind: "queued" });
+    expect(state.status).toBe("queued");
+    state = reduceImageJobEvent(state, { kind: "loading" });
+    expect(state.status).toBe("loading");
+    state = reduceImageJobEvent(state, { kind: "progress", step: 1, total: 20 });
+    expect(state).toMatchObject({ status: "running", step: 1, total: 20 });
+    state = reduceImageJobEvent(state, { kind: "progress", step: 20, total: 20 });
+    expect(state).toMatchObject({ status: "running", step: 20, total: 20 });
+    state = reduceImageJobEvent(state, { kind: "completed", image_id: "img-1" });
+    expect(state).toMatchObject({ status: "completed", imageId: "img-1" });
+  });
+
+  it("handles cancelled and failed terminals", () => {
+    const cancelled = reduceImageJobEvent(initialImageJobState(), {
+      kind: "cancelled",
+    });
+    expect(cancelled.status).toBe("cancelled");
+
+    const failed = reduceImageJobEvent(initialImageJobState(), {
+      kind: "failed",
+      error: ERROR,
+    });
+    expect(failed.status).toBe("failed");
+    expect(failed.error).toEqual(ERROR);
+  });
+});
+
+describe("mock image backend", () => {
+  it("serves runtime status and the model registry", async () => {
+    const status = (await mockInvoke("image_runtime_status")) as {
+      available: boolean;
+      variant: string | null;
+    };
+    expect(status.available).toBe(true);
+    expect(status.variant).toBe("cpu");
+
+    const added = (await mockInvoke("add_image_model", {
+      path: "C:\\models\\v1-5.safetensors",
+    })) as { id: string; status: string; architecture: string };
+    expect(added.status).toBe("ok");
+    expect(added.architecture).toBe("sd1");
+
+    await mockInvoke("rename_image_model", { id: added.id, name: "Renamed" });
+    const listed = (await mockInvoke("list_image_models")) as {
+      id: string;
+      name: string;
+    }[];
+    expect(listed.find((m) => m.id === added.id)?.name).toBe("Renamed");
+  });
+
+  it("rejects generate for an unknown model", async () => {
+    await expect(
+      mockInvoke("image_generate", { request: requestFor("no-such-model") }),
+    ).rejects.toMatchObject({ code: "ModelFileMissing" });
+  });
+
+  it("emits queued, loading, progress, completed and stores the image", async () => {
+    const model = (await mockInvoke("add_image_model", {
+      path: "C:\\models\\gen.safetensors",
+    })) as { id: string };
+    const jobId = crypto.randomUUID();
+    const events: ImageJobEvent[] = [];
+    const unsubscribe = subscribeMockImageJob(jobId, (e) => events.push(e));
+
+    const returned = await mockInvoke("image_generate", {
+      request: requestFor(model.id, jobId),
+    });
+    expect(returned).toBe(jobId);
+    await waitForTerminal(events);
+    unsubscribe();
+
+    expect(kinds(events)).toEqual([
+      "queued",
+      "loading",
+      "progress",
+      "progress",
+      "completed",
+    ]);
+    expect(terminalCount(events)).toBe(1);
+
+    const completed = events[events.length - 1];
+    if (completed.kind !== "completed") throw new Error("expected completed");
+
+    const images = (await mockInvoke("list_images")) as {
+      id: string;
+      prompt: string;
+    }[];
+    expect(images.map((i) => i.id)).toContain(completed.image_id);
+
+    const url = (await mockInvoke("image_read", {
+      id: completed.image_id,
+    })) as string;
+    expect(url.startsWith("data:image/png;base64,")).toBe(true);
+
+    await expect(
+      mockInvoke("image_read", { id: "no-such-image" }),
+    ).rejects.toMatchObject({ code: "ModelFileMissing" });
+
+    await mockInvoke("delete_image", { id: completed.image_id });
+    const after = (await mockInvoke("list_images")) as { id: string }[];
+    expect(after.map((i) => i.id)).not.toContain(completed.image_id);
+  });
+
+  it("rejects a second generate and clear while a job is active, then cancels idempotently", async () => {
+    const model = (await mockInvoke("add_image_model", {
+      path: "C:\\models\\busy.safetensors",
+    })) as { id: string };
+    const jobId = crypto.randomUUID();
+    const events: ImageJobEvent[] = [];
+    const unsubscribe = subscribeMockImageJob(jobId, (e) => events.push(e));
+
+    await mockInvoke("image_generate", {
+      request: requestFor(model.id, jobId),
+    });
+
+    await expect(
+      mockInvoke("image_generate", { request: requestFor(model.id) }),
+    ).rejects.toMatchObject({ code: "GenerationFailed" });
+    await expect(mockInvoke("clear_images")).rejects.toMatchObject({
+      code: "GenerationFailed",
+    });
+
+    await mockInvoke("image_cancel", { jobId });
+    await mockInvoke("image_cancel", { jobId }); // idempotent
+    await mockInvoke("image_cancel", { jobId: "unknown-job" });
+    await waitForTerminal(events);
+    // Settle window: no second terminal may arrive after cancel.
+    await new Promise((r) => setTimeout(r, 80));
+    unsubscribe();
+
+    expect(terminalCount(events)).toBe(1);
+    expect(events[events.length - 1].kind).toBe("cancelled");
+
+    // After the terminal, clear is allowed again.
+    await mockInvoke("clear_images");
+    expect(await mockInvoke("list_images")).toEqual([]);
+  });
+
+  it("remove_image_model cancels the active job using it and keeps images", async () => {
+    const model = (await mockInvoke("add_image_model", {
+      path: "C:\\models\\removed.safetensors",
+    })) as { id: string };
+    const jobId = crypto.randomUUID();
+    const events: ImageJobEvent[] = [];
+    const unsubscribe = subscribeMockImageJob(jobId, (e) => events.push(e));
+
+    await mockInvoke("image_generate", {
+      request: requestFor(model.id, jobId),
+    });
+    await mockInvoke("remove_image_model", { id: model.id });
+    await waitForTerminal(events);
+    unsubscribe();
+
+    expect(events[events.length - 1].kind).toBe("cancelled");
+    const models = (await mockInvoke("list_image_models")) as { id: string }[];
+    expect(models.map((m) => m.id)).not.toContain(model.id);
+  });
+});

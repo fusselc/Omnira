@@ -41,7 +41,11 @@ Idle -> Probe Variant -> Queued -> Loading -> Sampling (progress) -> Encoding
   because per-job mode has no long-lived server.
 - **Loading** starts at spawn and ends at the first parsed progress line.
 - **Encoding** covers VAE decode, file write, metadata stripping, and the move
-  out of staging.
+  out of staging. Step 5 IPC mapping: the supervisor's `Decoding`, `Saved`,
+  and `Complete` events have no section 9 contract kind and are dropped;
+  the frontend stays in its last `progress` state through encoding and the
+  single `completed` event fires only after finalization succeeds. No
+  encoding kind was invented.
 
 State transitions surface to the frontend as typed events so the UI can show
 plain-language status ("Loading model...", "Generating...", "Running locally").
@@ -226,8 +230,11 @@ Write order for a completed job:
 Image model files are **referenced in place**, never copied, moved, or
 modified.
 
-Step 4 implementation notes (Rust core storage in `image_storage.rs`; startup
-wiring lands with Step 5 IPC):
+Step 4 implementation notes (Rust core storage in `image_storage.rs`; Step 5
+startup wiring: reconciliation runs synchronously in `lib.rs` before the
+Tauri builder exists -- with the real process start time captured at entry
+as the prompt-sweep age gate -- so no image command can be served against
+unreconciled state; see section 9 notes):
 
 - The completion pipeline validates the staged PNG chunk-by-chunk (signature,
   CRCs, IHDR dimensions nonzero and matching the request, at least one IDAT,
@@ -368,6 +375,66 @@ A discriminated union on `kind`:
 Every job ends with exactly one of `completed`, `cancelled`, or `failed`.
 Frontend handlers switch exhaustively on `kind` with a `never` check in the
 default branch.
+
+Step 5 implementation notes (Rust core in `image_jobs.rs` + `commands.rs`;
+nothing visible calls these commands until the Step 6 hidden route):
+
+- **One active job.** A second `image_generate` while a job is active is
+  rejected with a typed `GenerationFailed` ("an image job is already
+  active") and spawns nothing. Image jobs never touch the chat runtime:
+  starting one does not unload the chat model, and chat is unaffected.
+- **Generate order.** Claim the single slot, probe-gate, resolve
+  `model_id` (unknown id -> `ModelFileMissing`), check the file and its
+  read-time sniff status (`Missing` -> `ModelFileMissing`, `Invalid` ->
+  `ModelFormatInvalid`, `Unsupported` -> `ImageModelUnsupported`),
+  supervisor `validate_request`, create the per-job staging directory,
+  spawn `run_job` in the background, return `job_id` immediately. Every
+  rejection releases the slot and emits no events. The background task
+  emits `queued`, maps supervisor `Loading`/`Sampling` to
+  `loading`/`progress`, drops `Decoding`/`Saved`/`Complete`, and emits
+  `completed{image_id}` only after `finalize_staged_image` succeeds (and
+  `last_used_at` is touched). Staging is removed on every path.
+- **Probe session state.** The variant is probed once per app session
+  (serialized, then cached) and `image_runtime_status` reports the cached
+  variant; generation rejects with the probe's `RuntimeMissing` /
+  `RuntimeFailedToStart` until a variant probes OK. A job failing with
+  `RuntimeMissing`/`RuntimeFailedToStart` invalidates the cache, so the
+  next generate (or status) re-probes. The variant appears only in
+  `image_runtime_status`, never in job events (the `images` row's recorded
+  `runtime_variant` metadata from Step 4 is unchanged).
+- **Optional client `job_id`.** The section 4 request may carry an
+  optional `job_id` (canonical UUID); when supplied it is used and
+  returned as-is -- mirroring the client-generated `chat-stream:{stream_id}`
+  pattern so the webview can subscribe before invoking -- otherwise the
+  core generates one. The return value is always the effective job id.
+- **Exactly one terminal.** A RAII terminal guard is constructed before
+  the background spawn; normal paths finish through it, and a panic or
+  task abort before any terminal path emits exactly one `failed` from
+  `drop`. The guard clears the active slot before emitting, so a listener
+  may start the next job immediately. `image_cancel` is idempotent,
+  including unknown and already-finished ids.
+- **Reconciliation gating (chosen: synchronous at startup).**
+  `reconcile_image_storage` runs synchronously in `lib.rs` before the
+  Tauri builder is created, with the real process start time; the job
+  manager is then created already-reconciled. If reconciliation itself
+  fails, the manager stays unreconciled and every image command rejects
+  with `BackendUnavailable`. There is no serve-before-reconciled window.
+- **`image_read` limits.** The stored `file_name` is resolved strictly
+  inside `images\` (Step 4 validation), the entry must be a regular
+  non-symlink file canonically inside `images\`, and the
+  `MAX_IMAGE_READ_BYTES` ceiling (32 MiB, `image_jobs.rs`) is enforced
+  from metadata before reading. A missing file is a typed
+  `ModelFileMissing`; the row remains and is listed as `missing`.
+- **Removal/clear seams.** `remove_image_model` cancels an active job
+  using that model before deleting the registry row (images and the model
+  file are kept). `clear_images` passes the real job-active flag to the
+  Step 4 storage function, which refuses while a job is running.
+- **Shutdown.** The window-destroyed path cancels the active job and
+  awaits its task (bounded, then abort) so the supervised worker is
+  confirmed gone; the Job Object remains the backstop.
+- **Capabilities.** No capability change: like the existing app commands,
+  these are in-process Tauri commands reached only via `invoke` under the
+  existing `default` capability; no new permission, port, or key exists.
 
 ## 10. Privacy and security
 
