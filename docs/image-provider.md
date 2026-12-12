@@ -419,6 +419,19 @@ nothing visible calls these commands until the Step 6 hidden route):
   manager is then created already-reconciled. If reconciliation itself
   fails, the manager stays unreconciled and every image command rejects
   with `BackendUnavailable`. There is no serve-before-reconciled window.
+  Only the initial DB read of image file names can fail the whole
+  reconcile (logged prompt-free as `image.storage.reconcile_failed`
+  with the error code only, in the app log and therefore Diagnostics);
+  per-item filesystem failures (locked files, unreadable directories)
+  are skipped, reconcile still returns Ok, commands stay enabled, and
+  leftovers are swept on the next startup. `image_runtime_status`
+  answers Ok in both degraded shapes so Diagnostics can tell them
+  apart: `storage_reconciled=false` with a `BackendUnavailable` last
+  error when reconciliation failed, versus `storage_reconciled=true`
+  with `available=false` and the probe error when no runtime variant
+  works. There is no in-session retry -- the flag is set only by the
+  synchronous startup pass, so recovery requires a restart. Chat and
+  runtime commands never consult this gate and are unaffected.
 - **`image_read` limits.** The stored `file_name` is resolved strictly
   inside `images\` (Step 4 validation), the entry must be a regular
   non-symlink file canonically inside `images\`, and the

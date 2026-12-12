@@ -165,6 +165,8 @@ export interface ImageEntry {
 
 /** The only image surface that names a variant (Advanced Diagnostics). */
 export interface ImageRuntimeStatus {
+  /** False only when startup image-storage reconciliation failed. */
+  storage_reconciled: boolean;
   available: boolean;
   variant: ImageRuntimeVariant | null;
   fallback_reason: string | null;

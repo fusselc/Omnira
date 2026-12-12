@@ -309,17 +309,35 @@ impl ImageJobManager {
     /// `image_runtime_status`: variant reporting lives here and nowhere
     /// else. Probes (once, cached) so Diagnostics can show the variant
     /// before the first job; a failed probe reports `available = false`
-    /// with the normalized error instead of failing the command.
+    /// with the normalized error instead of failing the command. An
+    /// unreconciled manager (startup reconciliation failed) likewise
+    /// answers Ok with `storage_reconciled = false` and a
+    /// `BackendUnavailable` last error -- distinct from the
+    /// reconciled-but-no-runtime shape -- and never probes.
     pub async fn status(&self, probe: &ProbeFn) -> Result<ImageRuntimeStatus, AppError> {
-        self.ensure_reconciled()?;
+        if !self.lock().reconciled {
+            let error = AppError::new(
+                ErrorCode::BackendUnavailable,
+                Some("image storage reconciliation has not completed".into()),
+            );
+            return Ok(ImageRuntimeStatus {
+                storage_reconciled: false,
+                available: false,
+                variant: None,
+                fallback_reason: error.detail.clone(),
+                last_error: Some(error),
+            });
+        }
         match self.ensure_variant(probe).await {
             Ok(variant) => Ok(ImageRuntimeStatus {
+                storage_reconciled: true,
                 available: true,
                 variant: Some(variant),
                 fallback_reason: None,
                 last_error: None,
             }),
             Err(e) => Ok(ImageRuntimeStatus {
+                storage_reconciled: true,
                 available: false,
                 variant: None,
                 fallback_reason: e.detail.clone(),
@@ -1172,6 +1190,54 @@ mod tests {
         let done = wait_terminal(&events).await;
         assert_eq!(terminal_count(&done), 1);
         let _ = job_id;
+        cleanup(&fx.root);
+    }
+
+    #[tokio::test]
+    async fn status_distinguishes_unreconciled_from_no_runtime() {
+        // Unreconciled (startup reconcile failed): status answers Ok
+        // with storage_reconciled=false + BackendUnavailable, probes
+        // nothing, and carries no prompt/path content.
+        let unreconciled = ImageJobManager::new(false);
+        let probe_calls = Arc::new(AtomicUsize::new(0));
+        let st = unreconciled
+            .status(&probe_err(probe_calls.clone(), ErrorCode::RuntimeMissing))
+            .await
+            .unwrap();
+        assert!(!st.storage_reconciled);
+        assert!(!st.available);
+        assert_eq!(st.variant, None);
+        let err = st.last_error.expect("unreconciled must carry its error");
+        assert_eq!(err.code, ErrorCode::BackendUnavailable);
+        assert!(!format!("{err}").contains(SECRET_PROMPT));
+        assert_eq!(probe_calls.load(Ordering::SeqCst), 0, "never probes");
+
+        // Reconciled but no runtime: storage_reconciled=true with the
+        // probe's RuntimeMissing -- a distinguishable shape.
+        let fx = fixture("status-no-runtime");
+        let manager = ImageJobManager::new(true);
+        let probe_calls2 = Arc::new(AtomicUsize::new(0));
+        let st2 = manager
+            .status(&probe_err(probe_calls2.clone(), ErrorCode::RuntimeMissing))
+            .await
+            .unwrap();
+        assert!(st2.storage_reconciled);
+        assert!(!st2.available);
+        assert_eq!(
+            st2.last_error.expect("probe error must surface").code,
+            ErrorCode::RuntimeMissing
+        );
+        assert_eq!(probe_calls2.load(Ordering::SeqCst), 1);
+
+        // Reconciled with a working variant.
+        let st3 = manager
+            .status(&probe_ok(Arc::new(AtomicUsize::new(0)), Cpu))
+            .await
+            .unwrap();
+        assert!(st3.storage_reconciled);
+        assert!(st3.available);
+        assert_eq!(st3.variant, Some(Cpu));
+        assert!(st3.last_error.is_none());
         cleanup(&fx.root);
     }
 

@@ -240,6 +240,12 @@ pub enum ImageRuntimeVariant {
 /// only); job events and image entries never carry process detail.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageRuntimeStatus {
+    /// Startup image-storage reconciliation completed this session.
+    /// `false` only when `reconcile_image_storage` failed at startup:
+    /// image commands then reject with `BackendUnavailable`, but this
+    /// status still answers so Diagnostics can show that distinct
+    /// reason instead of a thrown command error. Prompt-free.
+    pub storage_reconciled: bool,
     /// A variant probed successfully in this app session.
     pub available: bool,
     /// The working variant recorded for this session, if any.

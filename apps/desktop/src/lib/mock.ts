@@ -69,6 +69,7 @@ const stoppedRuntime = (): RuntimeStatus => ({
 const imageModels: ImageModelEntry[] = [];
 const mockImages: ImageEntry[] = [];
 const imageRuntimeStatus: ImageRuntimeStatus = {
+  storage_reconciled: true,
   available: true,
   variant: "cpu",
   fallback_reason: null,

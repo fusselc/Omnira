@@ -80,9 +80,11 @@ describe("reduceImageJobEvent", () => {
 describe("mock image backend", () => {
   it("serves runtime status and the model registry", async () => {
     const status = (await mockInvoke("image_runtime_status")) as {
+      storage_reconciled: boolean;
       available: boolean;
       variant: string | null;
     };
+    expect(status.storage_reconciled).toBe(true);
     expect(status.available).toBe(true);
     expect(status.variant).toBe("cpu");
 
