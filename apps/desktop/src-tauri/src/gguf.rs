@@ -311,3 +311,133 @@ pub fn inspect_detailed(path: &Path) -> Result<GgufDetailedInfo, AppError> {
         tensors: parsed.tensors,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn write_temp(label: &str, bytes: &[u8]) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("omnira-gguf-test-{label}-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn string_bytes(out: &mut Vec<u8>, s: &str) {
+        out.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+    }
+
+    /// Value bytes for `levels` nested GGUF arrays (count 1 each) ending in
+    /// a u8 scalar. The scalar is visited at recursion depth == levels.
+    fn nested_array_value(levels: usize) -> Vec<u8> {
+        if levels == 0 {
+            return vec![0x2A];
+        }
+        let mut b = Vec::new();
+        let elem_ty: u32 = if levels == 1 { 0 } else { 9 };
+        b.extend_from_slice(&elem_ty.to_le_bytes());
+        b.extend_from_slice(&1u64.to_le_bytes());
+        b.extend(nested_array_value(levels - 1));
+        b
+    }
+
+    fn header_with(
+        kv_value_ty: u32,
+        kv_value: &[u8],
+        tensor_count: u64,
+        tensors: &[(&str, Vec<u64>)],
+    ) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&GGUF_MAGIC.to_le_bytes());
+        b.extend_from_slice(&3u32.to_le_bytes());
+        b.extend_from_slice(&tensor_count.to_le_bytes());
+        b.extend_from_slice(&1u64.to_le_bytes());
+        string_bytes(&mut b, "deep.key");
+        b.extend_from_slice(&kv_value_ty.to_le_bytes());
+        b.extend(kv_value);
+        for (name, dims) in tensors {
+            string_bytes(&mut b, name);
+            b.extend_from_slice(&(dims.len() as u32).to_le_bytes());
+            for d in dims {
+                b.extend_from_slice(&d.to_le_bytes());
+            }
+            b.extend_from_slice(&0u32.to_le_bytes());
+            b.extend_from_slice(&0u64.to_le_bytes());
+        }
+        b
+    }
+
+    /// The depth cap exists for hostile nesting; real GGUF metadata only
+    /// ever nests one array level deep (tokenizer/merges style arrays), so
+    /// the boundary must sit far above legitimate files while still
+    /// rejecting adversarial nesting before it recurses without bound.
+    #[test]
+    fn metadata_depth_cap_boundary() {
+        for levels in [1usize, 2, 16] {
+            let path = write_temp(
+                &format!("depth{levels}"),
+                &header_with(9, &nested_array_value(levels), 0, &[]),
+            );
+            assert!(inspect(&path).is_ok(), "depth {levels} must be accepted");
+            std::fs::remove_file(&path).ok();
+        }
+        for levels in [17usize, 64] {
+            let path = write_temp(
+                &format!("depth{levels}"),
+                &header_with(9, &nested_array_value(levels), 0, &[]),
+            );
+            let err = inspect(&path).unwrap_err();
+            assert_eq!(err.code, ErrorCode::ModelFormatInvalid, "depth {levels}");
+            std::fs::remove_file(&path).ok();
+        }
+    }
+
+    #[test]
+    fn metadata_array_count_cap() {
+        let mut value = Vec::new();
+        value.extend_from_slice(&0u32.to_le_bytes()); // elem type u8
+        value.extend_from_slice(&10_000_001u64.to_le_bytes());
+        let path = write_temp("bigarray", &header_with(9, &value, 0, &[]));
+        assert_eq!(
+            inspect(&path).unwrap_err().code,
+            ErrorCode::ModelFormatInvalid
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn detailed_tensor_caps_do_not_affect_chat_inspect() {
+        // Tensor count over the detailed cap: chat inspect (which never
+        // reads tensor info) stays valid, matching pre-Phase-7 behaviour.
+        let path = write_temp("many", &header_with(0, &[0x2A], 16385, &[]));
+        assert!(inspect(&path).is_ok());
+        assert_eq!(
+            inspect_detailed(&path).unwrap_err().code,
+            ErrorCode::ModelFormatInvalid
+        );
+        std::fs::remove_file(&path).ok();
+
+        // Tensor rank over the detailed cap.
+        let path = write_temp(
+            "rank9",
+            &header_with(0, &[0x2A], 1, &[("t", vec![7u64; 9])]),
+        );
+        assert!(inspect(&path).is_ok());
+        assert_eq!(
+            inspect_detailed(&path).unwrap_err().code,
+            ErrorCode::ModelFormatInvalid
+        );
+        std::fs::remove_file(&path).ok();
+
+        // Huge dimension values are carried, never multiplied: no overflow.
+        let path = write_temp(
+            "hugedims",
+            &header_with(0, &[0x2A], 1, &[("t", vec![u64::MAX, u64::MAX])]),
+        );
+        let detailed = inspect_detailed(&path).unwrap();
+        assert_eq!(detailed.tensors[0].dims, vec![u64::MAX, u64::MAX]);
+        std::fs::remove_file(&path).ok();
+    }
+}

@@ -183,15 +183,15 @@ fn parse_safetensors_header(
         }
         let dims = parse_shape(entry)?;
         tensors.push((name.clone(), dims));
+        if tensors.len() > MAX_SAFETENSORS_TENSORS {
+            return Err(invalid(format!(
+                "safetensors tensor count out of bounds: {}",
+                tensors.len()
+            )));
+        }
     }
     if tensors.is_empty() {
         return Err(invalid("safetensors header has no tensors"));
-    }
-    if tensors.len() > MAX_SAFETENSORS_TENSORS {
-        return Err(invalid(format!(
-            "safetensors tensor count out of bounds: {}",
-            tensors.len()
-        )));
     }
     Ok((tensors, metadata_arch))
 }
@@ -653,14 +653,54 @@ impl Storage {
 // ---------------------------------------------------------------------------
 
 /// A stored `file_name` is a single relative component only (never a path).
+/// Beyond separators/roots, names Windows would resolve to a *different*
+/// entry than the literal string are refused: `:` (drive prefix or NTFS
+/// alternate-data-stream suffix such as `x.png:$DATA`), trailing dots or
+/// spaces (stripped by Win32 path resolution, so `victim.png.` denotes
+/// `victim.png`), a leading space (never generated), and reserved device
+/// stems (`CON`, `AUX`, `COM1`, ... with or without an extension).
 fn is_simple_file_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.contains('/')
-        && !name.contains('\\')
-        && Path::new(name).file_name().and_then(|s| s.to_str()) == Some(name)
+    if name.is_empty() || name == "." || name == ".." {
+        return false;
+    }
+    if name.contains('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.ends_with('.')
+        || name.starts_with(' ')
+        || name.ends_with(' ')
+    {
+        return false;
+    }
+    if is_reserved_device_name(name) {
+        return false;
+    }
+    Path::new(name).file_name().and_then(|s| s.to_str()) == Some(name)
         && !Path::new(name).is_absolute()
+}
+
+/// Windows reserved device names: the stem before the first dot,
+/// case-insensitive, including the superscript-digit spellings
+/// (`COM¹` is treated as `COM1` by Win32).
+fn is_reserved_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let normalized: String = stem
+        .chars()
+        .map(|c| match c {
+            '\u{00B9}' => '1',
+            '\u{00B2}' => '2',
+            '\u{00B3}' => '3',
+            c => c,
+        })
+        .collect();
+    let upper = normalized.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let chars: Vec<char> = upper.chars().collect();
+    chars.len() == 4
+        && ('1'..='9').contains(&chars[3])
+        && (upper.starts_with("COM") || upper.starts_with("LPT"))
 }
 
 fn image_row_status(images_dir: &Path, file_name: &str) -> ImageStatus {
@@ -951,12 +991,32 @@ impl Storage {
         let job_dir = image_job_staging_dir(staging_root, job_id)?;
         let canon_job_dir = std::fs::canonicalize(&job_dir)
             .map_err(|_| output_failed("staging directory not found"))?;
+        // The job directory itself must be a real child of the staging
+        // root: a junction planted at `staging_root\<job_id>` would
+        // otherwise canonicalize outside it and smuggle the starts_with
+        // check below past the staging root entirely.
+        let canon_staging_root = std::fs::canonicalize(staging_root)
+            .map_err(|_| output_failed("staging directory not found"))?;
+        if canon_job_dir.parent() != Some(canon_staging_root.as_path()) {
+            return Err(output_failed(
+                "staged output is outside the job staging directory",
+            ));
+        }
         let canon_staged = std::fs::canonicalize(staged_file)
             .map_err(|_| output_failed("staged output not found"))?;
         if !canon_staged.starts_with(&canon_job_dir) || !canon_staged.is_file() {
             return Err(output_failed(
                 "staged output is outside the job staging directory",
             ));
+        }
+        // Bound the read by the declared size before allocating for it
+        // (the post-read check below remains as the backstop).
+        if std::fs::metadata(staged_file)
+            .map(|m| m.len())
+            .unwrap_or(u64::MAX)
+            > MAX_PNG_BYTES as u64
+        {
+            return Err(output_failed("staged output is too large"));
         }
         let bytes = std::fs::read(staged_file)
             .map_err(|_| output_failed("staged output could not be read"))?;
@@ -1297,8 +1357,10 @@ impl Storage {
                     continue;
                 };
                 let removed = if meta.file_type().is_symlink() {
-                    // Remove the link itself, never its target.
-                    std::fs::remove_file(&path).is_ok()
+                    // Remove the link itself, never its target. Junctions
+                    // to directories reject remove_file but accept
+                    // remove_dir (which removes only the link).
+                    std::fs::remove_file(&path).is_ok() || std::fs::remove_dir(&path).is_ok()
                 } else if meta.file_type().is_dir() {
                     std::fs::remove_dir_all(&path).is_ok()
                 } else {
@@ -2378,6 +2440,457 @@ CREATE INDEX IF NOT EXISTS idx_model_id_history_path
         assert!(!images_dir.join(&second.file_name).exists());
         assert!(!images_dir.join("stray.png").exists());
         assert!(images_dir.join(".staging").join("keep.txt").is_file());
+        cleanup(&root);
+    }
+
+    fn insert_image_row_direct(storage: &Storage, id: &str, file_name: &str) {
+        storage
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO images
+                     (id, model_id, prompt, negative_prompt, width, height, steps, cfg_scale,
+                      seed, sampler, runtime_variant, file_name, file_size_bytes, duration_ms, created_at)
+                     VALUES (?1, NULL, 'p', NULL, 8, 6, 1, 1.0, 0, 'euler', 'vulkan',
+                             ?2, 3, 1, '2026-01-01T00:00:00Z')",
+                    rusqlite::params![id, file_name],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn stored_file_name_validation() {
+        for ok in ["abc-123.png", "normal.png", "x..png", "clock$.png"] {
+            assert!(is_simple_file_name(ok), "{ok:?} must be accepted");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../x.png",
+            "..\\x.png",
+            "C:\\x.png",
+            "C:/x.png",
+            "C:x.png",
+            "\\\\server\\share\\x.png",
+            "//server/share/x.png",
+            // ADS / stream suffixes and drive spellings (colon).
+            "x.png:stream",
+            "x.png:$DATA",
+            "x.png::$DATA",
+            // Win32 strips trailing dots/spaces when resolving the path:
+            // these would denote a *different* entry than the literal name.
+            "x.png.",
+            "x.png ",
+            " x.png",
+            // Reserved device names, with/without extension or case games.
+            "CON",
+            "CON.png",
+            "aux.txt",
+            "NUL",
+            "PRN",
+            "com1.png",
+            "COM9.txt",
+            "lpt9",
+            "lpt1.png",
+        ] {
+            assert!(!is_simple_file_name(bad), "{bad:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn delete_image_mangled_file_names_refused() {
+        let root = test_root("mangled-names");
+        let storage = open_test_storage(&root);
+        let images_dir = root.join("images");
+        std::fs::create_dir_all(&images_dir).unwrap();
+
+        // Each mangled name below would, under Win32 resolution, target the
+        // victim file (or an ADS of it) instead of the literal stored name.
+        let cases: Vec<(&str, &str, &str)> = vec![
+            ("trailing-dot", "victim-dot.png.", "victim-dot.png"),
+            ("trailing-space", "victim-space.png ", "victim-space.png"),
+            ("ads-stream", "victim-ads.png:stream", "victim-ads.png"),
+            ("ads-data", "victim-ads2.png:$DATA", "victim-ads2.png"),
+        ];
+        for (label, file_name, victim_name) in &cases {
+            let victim = images_dir.join(victim_name);
+            write(&victim, b"do not delete");
+            let id = format!("row-{label}");
+            insert_image_row_direct(&storage, &id, file_name);
+            let err = storage.delete_image(&id, &images_dir).unwrap_err();
+            assert_eq!(err.code, ErrorCode::OutputWriteFailed, "{label}");
+            assert!(victim.is_file(), "{label}: victim must survive");
+            assert!(
+                storage.get_image(&id, &images_dir).unwrap().is_some(),
+                "{label}: row must be kept when the name is refused"
+            );
+        }
+        // Reserved device name row: refused outright, row kept.
+        insert_image_row_direct(&storage, "row-device", "CON.png");
+        let err = storage.delete_image("row-device", &images_dir).unwrap_err();
+        assert_eq!(err.code, ErrorCode::OutputWriteFailed);
+        assert!(storage
+            .get_image("row-device", &images_dir)
+            .unwrap()
+            .is_some());
+        cleanup(&root);
+    }
+
+    #[test]
+    fn png_hostile_chunks_rejected_and_text_stripped() {
+        let ihdr_data = |w: u32, h: u32| {
+            let mut v = Vec::new();
+            v.extend_from_slice(&w.to_be_bytes());
+            v.extend_from_slice(&h.to_be_bytes());
+            v.extend_from_slice(&[8, 2, 0, 0, 0]);
+            v
+        };
+        let assert_bad = |label: &str, bytes: &[u8]| {
+            let err = strip_png_metadata(bytes).err().expect("must be rejected");
+            assert_eq!(err.code, ErrorCode::OutputWriteFailed, "{label}");
+        };
+
+        // Missing IEND.
+        let good = synthetic_png(8, 6, false);
+        assert_bad("missing-iend", &good[..good.len() - 12]);
+        // Trailing bytes after IEND.
+        let mut t = good.clone();
+        t.push(0);
+        assert_bad("trailing-after-iend", &t);
+        // Duplicate IHDR.
+        let mut d = PNG_SIGNATURE.to_vec();
+        d.extend(png_chunk(b"IHDR", &ihdr_data(8, 6)));
+        d.extend(png_chunk(b"IHDR", &ihdr_data(8, 6)));
+        d.extend(png_chunk(b"IDAT", &[1]));
+        d.extend(png_chunk(b"IEND", &[]));
+        assert_bad("dup-ihdr", &d);
+        // Zero dimensions (valid CRC).
+        let mut z = PNG_SIGNATURE.to_vec();
+        z.extend(png_chunk(b"IHDR", &ihdr_data(0, 6)));
+        z.extend(png_chunk(b"IDAT", &[1]));
+        z.extend(png_chunk(b"IEND", &[]));
+        assert_bad("zero-width", &z);
+        // Wrong CRC.
+        let mut w = good.clone();
+        w[29] ^= 0xFF;
+        assert_bad("wrong-crc", &w);
+        // Declared lengths: absurd, over the 64 MiB chunk cap, past EOF.
+        for (label, len) in [
+            ("huge-declared-len", 0x7FFF_FFFFu32),
+            ("over-cap-len", (MAX_PNG_CHUNK_BYTES + 1) as u32),
+            ("len-past-end", 1000),
+        ] {
+            let mut h = PNG_SIGNATURE.to_vec();
+            h.extend_from_slice(&len.to_be_bytes());
+            h.extend_from_slice(b"IDAT");
+            h.extend_from_slice(&[0, 0, 0, 0]);
+            assert_bad(label, &h);
+        }
+        // Short / empty IHDR payloads.
+        let mut s = PNG_SIGNATURE.to_vec();
+        s.extend(png_chunk(b"IHDR", &[0, 0, 0, 8, 0, 0, 0, 6, 8, 2, 0, 0]));
+        s.extend(png_chunk(b"IDAT", &[1]));
+        s.extend(png_chunk(b"IEND", &[]));
+        assert_bad("ihdr-len-12", &s);
+        let mut s0 = PNG_SIGNATURE.to_vec();
+        s0.extend(png_chunk(b"IHDR", &[]));
+        s0.extend(png_chunk(b"IDAT", &[1]));
+        s0.extend(png_chunk(b"IEND", &[]));
+        assert_bad("ihdr-len-0", &s0);
+        // IDAT before IHDR; no IDAT at all.
+        let mut f = PNG_SIGNATURE.to_vec();
+        f.extend(png_chunk(b"IDAT", &[1]));
+        f.extend(png_chunk(b"IEND", &[]));
+        assert_bad("idat-first", &f);
+        let mut n = PNG_SIGNATURE.to_vec();
+        n.extend(png_chunk(b"IHDR", &ihdr_data(8, 6)));
+        n.extend(png_chunk(b"IEND", &[]));
+        assert_bad("no-idat", &n);
+        // Unknown critical chunk; non-alphabetic chunk type.
+        let mut c = PNG_SIGNATURE.to_vec();
+        c.extend(png_chunk(b"IHDR", &ihdr_data(8, 6)));
+        c.extend(png_chunk(b"ABCD", &[9]));
+        c.extend(png_chunk(b"IDAT", &[1]));
+        c.extend(png_chunk(b"IEND", &[]));
+        assert_bad("unknown-critical", &c);
+        let mut na = PNG_SIGNATURE.to_vec();
+        na.extend(png_chunk(b"IHDR", &ihdr_data(8, 6)));
+        na.extend(png_chunk(b"IHD1", &[1]));
+        na.extend(png_chunk(b"IDAT", &[1]));
+        na.extend(png_chunk(b"IEND", &[]));
+        assert_bad("nonalpha-type", &na);
+
+        // Text chunk after IDAT is stripped from the output.
+        let mut a = PNG_SIGNATURE.to_vec();
+        a.extend(png_chunk(b"IHDR", &ihdr_data(8, 6)));
+        a.extend(png_chunk(b"IDAT", &[1, 2, 3]));
+        a.extend(png_chunk(b"tEXt", b"k\x00ZXQ-SENTINEL-PROMPT"));
+        a.extend(png_chunk(b"IEND", &[]));
+        let stripped = strip_png_metadata(&a).unwrap();
+        assert!(!contains_bytes(&stripped.bytes, b"ZXQ-SENTINEL-PROMPT"));
+        assert_eq!(
+            png_chunk_types(&stripped.bytes),
+            vec![*b"IHDR", *b"IDAT", *b"IEND"]
+        );
+        assert!(
+            stripped.bytes.len() <= a.len(),
+            "output never exceeds input"
+        );
+    }
+
+    #[test]
+    fn safetensors_hostile_headers_bounded() {
+        let root = test_root("st-hostile");
+        let code_of = |name: &str, bytes: &[u8]| -> ErrorCode {
+            let p = root.join(name);
+            write(&p, bytes);
+            sniff_image_model(&p).unwrap_err().code
+        };
+        let invalid = ErrorCode::ModelFormatInvalid;
+        let with_shape = |shape_json: &str| -> Vec<u8> {
+            let j = format!(
+                "{{\"model.diffusion_model.input_blocks.0.0.weight\":{{\"dtype\":\"F32\",\"shape\":{shape_json},\"data_offsets\":[0,0]}},
+                  \"model.diffusion_model.input_blocks.1.1.transformer_blocks.0.attn2.to_k.weight\":{{\"dtype\":\"F32\",\"shape\":[320,768],\"data_offsets\":[0,0]}}}}"
+            );
+            let mut b = Vec::new();
+            b.extend_from_slice(&(j.len() as u64).to_le_bytes());
+            b.extend_from_slice(j.as_bytes());
+            b
+        };
+        // Rank over cap, dim over cap, non-integer dims.
+        assert_eq!(
+            code_of("rank9.safetensors", &with_shape("[2,2,2,2,2,2,2,2,2]")),
+            invalid
+        );
+        assert_eq!(
+            code_of("dimover.safetensors", &with_shape("[100000001]")),
+            invalid
+        );
+        assert_eq!(
+            code_of("dimfloat.safetensors", &with_shape("[1.5]")),
+            invalid
+        );
+        assert_eq!(code_of("dimneg.safetensors", &with_shape("[-1]")), invalid);
+        assert_eq!(
+            code_of("dimstr.safetensors", &with_shape("[\"x\"]")),
+            invalid
+        );
+        // Absurd (but in-cap) dims: no shape product is ever computed, so
+        // nothing can overflow; the file still sniffs by its attn2 shape.
+        let huge = vec![
+            (
+                "model.diffusion_model.input_blocks.0.0.weight",
+                vec![100_000_000u64; 8],
+            ),
+            (
+                "model.diffusion_model.input_blocks.1.1.transformer_blocks.0.attn2.to_k.weight",
+                vec![320, 768],
+            ),
+        ];
+        let p = root.join("hugedims.safetensors");
+        write(&p, &safetensors_bytes(&huge, None));
+        assert_eq!(
+            sniff_image_model(&p).unwrap().architecture,
+            ImageArchitecture::Sd1
+        );
+        // Tensor count over cap (10001 entries).
+        let mut entries = String::new();
+        for i in 0..10001 {
+            if i > 0 {
+                entries.push(',');
+            }
+            entries.push_str(&format!(
+                "\"t{i}\":{{\"dtype\":\"F32\",\"shape\":[320,768],\"data_offsets\":[0,0]}}"
+            ));
+        }
+        let j = format!("{{{entries}}}");
+        let mut b = Vec::new();
+        b.extend_from_slice(&(j.len() as u64).to_le_bytes());
+        b.extend_from_slice(j.as_bytes());
+        assert_eq!(code_of("many.safetensors", &b), invalid);
+        // Deeply nested JSON (serde recursion limit, no stack blowup).
+        let deep = format!(
+            "{{\"model.diffusion_model.input_blocks.0.0.weight\":{{\"dtype\":\"F32\",\"shape\":{}1{}}}}}",
+            "[".repeat(300),
+            "]".repeat(300)
+        );
+        let mut b = Vec::new();
+        b.extend_from_slice(&(deep.len() as u64).to_le_bytes());
+        b.extend_from_slice(deep.as_bytes());
+        assert_eq!(code_of("deep.safetensors", &b), invalid);
+        cleanup(&root);
+    }
+
+    #[cfg(windows)]
+    fn make_junction(link: &Path, target: &Path) -> bool {
+        std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link.to_string_lossy(),
+                &target.to_string_lossy(),
+            ])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    /// Junctions inside images\/staging\temp must never be followed out of
+    /// their root: deletions remove at most the link itself, and the
+    /// finalize pipeline refuses a job directory that is not a real child
+    /// of the staging root.
+    #[cfg(windows)]
+    #[test]
+    fn junctions_never_followed_out_of_root() {
+        let root = test_root("junctions");
+        let storage = open_test_storage(&root);
+        let images_dir = root.join("images");
+        let staging_dir = images_dir.join(".staging");
+        std::fs::create_dir_all(&images_dir).unwrap();
+        std::fs::create_dir_all(&staging_dir).unwrap();
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        write(&outside.join("victim.png"), b"outside-victim");
+        write(&outside.join("keep.txt"), b"outside-keep");
+        write(&outside.join("staged-out.png"), &synthetic_png(8, 6, false));
+
+        // Junction as an images\ entry: deleting its row must not touch
+        // the outside target (the link itself is left for reconciliation).
+        let img_link = images_dir.join("evil.png");
+        if !make_junction(&img_link, &outside) {
+            eprintln!("SKIP: cannot create junction in this environment");
+            cleanup(&root);
+            return;
+        }
+        insert_image_row_direct(&storage, "junc-row", "evil.png");
+        storage.delete_image("junc-row", &images_dir).unwrap();
+        assert!(
+            outside.join("victim.png").is_file(),
+            "outside target untouched"
+        );
+        assert!(outside.join("keep.txt").is_file());
+
+        // Reconcile: a job dir containing an inner junction, and a
+        // top-level junction entry in staging. Both links/dirs go; the
+        // outside target stays byte-identical.
+        let job = staging_dir.join("job1");
+        std::fs::create_dir_all(&job).unwrap();
+        write(&job.join("output.png"), b"x");
+        assert!(make_junction(&job.join("linkdir"), &outside));
+        let top_link = staging_dir.join("toplink");
+        assert!(make_junction(&top_link, &outside));
+        let temp_sim = root.join("temp-sim");
+        std::fs::create_dir_all(&temp_sim).unwrap();
+        let report = storage
+            .reconcile_image_storage(&images_dir, &staging_dir, &temp_sim, UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(report.staging_entries_removed, 2);
+        assert!(!job.exists());
+        assert!(!top_link.exists(), "top-level junction link removed");
+        assert!(
+            outside.join("victim.png").is_file(),
+            "inner junction not followed"
+        );
+        assert!(outside.join("keep.txt").is_file());
+
+        // Prompt sweep: exact-name real dir (with inner junction) is
+        // removed without following the link; an exact-name junction
+        // itself is never touched.
+        let pdir = temp_sim.join(format!("omnira-image-prompt-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&pdir).unwrap();
+        write(&pdir.join("prompt.txt"), b"secret");
+        assert!(make_junction(&pdir.join("linkdir"), &outside));
+        let junction_named = temp_sim.join(format!("omnira-image-prompt-{}", Uuid::new_v4()));
+        assert!(make_junction(&junction_named, &outside));
+        let future = SystemTime::now() + Duration::from_secs(3600);
+        let report = storage
+            .reconcile_image_storage(&images_dir, &staging_dir, &temp_sim, future)
+            .unwrap();
+        assert_eq!(report.prompt_temp_dirs_removed, 1);
+        assert!(!pdir.exists());
+        assert!(
+            junction_named.exists(),
+            "junction with prompt name untouched"
+        );
+        assert!(outside.join("victim.png").is_file());
+        assert!(outside.join("keep.txt").is_file());
+
+        // Finalize: job directory replaced by a junction out of staging.
+        let job_id = Uuid::new_v4().to_string();
+        let job_link = staging_dir.join(&job_id);
+        assert!(make_junction(&job_link, &outside));
+        let err = storage
+            .finalize_staged_image(
+                &images_dir,
+                &staging_dir,
+                &job_id,
+                &job_link.join("staged-out.png"),
+                &test_record(8, 6),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::OutputWriteFailed);
+        assert!(
+            outside.join("staged-out.png").is_file(),
+            "outside staged file untouched"
+        );
+        assert!(
+            job_link.exists(),
+            "junction left in place, not removed through"
+        );
+        // No final file written (the pre-existing evil.png junction from
+        // the delete case above is the only .png entry in images\).
+        assert_eq!(png_file_count(&images_dir), 1, "no final file written");
+        assert!(storage.list_images(&images_dir).unwrap().is_empty());
+
+        // Finalize: staged file reached through a junction inside a real
+        // job directory is likewise refused.
+        let job_id2 = Uuid::new_v4().to_string();
+        let job_dir2 = create_image_job_staging_dir(&staging_dir, &job_id2).unwrap();
+        assert!(make_junction(&job_dir2.join("linkdir"), &outside));
+        let err = storage
+            .finalize_staged_image(
+                &images_dir,
+                &staging_dir,
+                &job_id2,
+                &job_dir2.join("linkdir").join("staged-out.png"),
+                &test_record(8, 6),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::OutputWriteFailed);
+        assert_eq!(png_file_count(&images_dir), 1);
+        assert!(storage.list_images(&images_dir).unwrap().is_empty());
+        cleanup(&root);
+    }
+
+    #[test]
+    fn finalize_oversized_staged_file_rejected() {
+        let root = test_root("oversized");
+        let storage = open_test_storage(&root);
+        let images_dir = root.join("images");
+        let staging_root = images_dir.join(".staging");
+        let job_id = Uuid::new_v4().to_string();
+        let job_dir = create_image_job_staging_dir(&staging_root, &job_id).unwrap();
+        let staged = job_dir.join("output.png");
+        // Sparse file one byte over the cap: rejected on declared size,
+        // before the whole file is read into memory.
+        let f = std::fs::File::create(&staged).unwrap();
+        f.set_len((MAX_PNG_BYTES + 1) as u64).unwrap();
+        drop(f);
+        let err = storage
+            .finalize_staged_image(
+                &images_dir,
+                &staging_root,
+                &job_id,
+                &staged,
+                &test_record(8, 6),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::OutputWriteFailed);
+        assert_eq!(png_file_count(&images_dir), 0);
+        assert!(storage.list_images(&images_dir).unwrap().is_empty());
         cleanup(&root);
     }
 }
