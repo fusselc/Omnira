@@ -33,9 +33,26 @@ pub fn diagnostics_dir() -> PathBuf {
     app_data_root().join("diagnostics")
 }
 
+/// Finished generated images (Phase 7; files are `<image_id>.png` only).
+pub fn images_dir() -> PathBuf {
+    app_data_root().join("images")
+}
+
+/// Per-job worker staging area: `images\.staging\<job_id>\`.
+pub fn image_staging_dir() -> PathBuf {
+    images_dir().join(".staging")
+}
+
 /// Create all data directories if missing. Called once at startup.
 pub fn ensure_dirs() -> std::io::Result<()> {
-    for dir in [config_dir(), data_dir(), log_dir(), diagnostics_dir()] {
+    for dir in [
+        config_dir(),
+        data_dir(),
+        log_dir(),
+        diagnostics_dir(),
+        images_dir(),
+        image_staging_dir(),
+    ] {
         std::fs::create_dir_all(dir)?;
     }
     Ok(())

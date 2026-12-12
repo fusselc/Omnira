@@ -29,6 +29,120 @@ pub struct ModelEntry {
 }
 
 // ---------------------------------------------------------------------------
+// Image models and images (Phase 7 Step 4 storage layer; no IPC yet)
+// ---------------------------------------------------------------------------
+
+/// On-disk format of a registered image model (image-provider.md section 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageModelFormat {
+    Safetensors,
+    Gguf,
+}
+
+impl ImageModelFormat {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            ImageModelFormat::Safetensors => "safetensors",
+            ImageModelFormat::Gguf => "gguf",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Option<Self> {
+        match s {
+            "safetensors" => Some(ImageModelFormat::Safetensors),
+            "gguf" => Some(ImageModelFormat::Gguf),
+            _ => None,
+        }
+    }
+}
+
+/// Architecture of a single-file v1 image model (ADR 0002 D5). Turbo
+/// variants map to their base architecture here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageArchitecture {
+    #[serde(rename = "sd1")]
+    Sd1,
+    #[serde(rename = "sd2")]
+    Sd2,
+    #[serde(rename = "sdxl")]
+    Sdxl,
+}
+
+impl ImageArchitecture {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            ImageArchitecture::Sd1 => "sd1",
+            ImageArchitecture::Sd2 => "sd2",
+            ImageArchitecture::Sdxl => "sdxl",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Option<Self> {
+        match s {
+            "sd1" => Some(ImageArchitecture::Sd1),
+            "sd2" => Some(ImageArchitecture::Sd2),
+            "sdxl" => Some(ImageArchitecture::Sdxl),
+            _ => None,
+        }
+    }
+}
+
+/// Registry status computed at read time, mirroring `ModelStatus` for chat
+/// plus `Unsupported` for a present file whose sniffed architecture is
+/// outside v1 scope (image-provider.md section 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageModelStatus {
+    Ok,
+    Missing,
+    Invalid,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageModelEntry {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub file_size_bytes: u64,
+    pub format: ImageModelFormat,
+    pub architecture: ImageArchitecture,
+    pub last_used_at: Option<String>,
+    pub added_at: String,
+    pub status: ImageModelStatus,
+}
+
+/// Whether a stored image row's PNG file is present on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageStatus {
+    Ok,
+    Missing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageEntry {
+    pub id: String,
+    pub model_id: Option<String>,
+    pub prompt: String,
+    pub negative_prompt: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub steps: u32,
+    pub cfg_scale: f64,
+    pub seed: i64,
+    pub sampler: String,
+    pub runtime_variant: String,
+    /// Relative to the images directory only; never an absolute path.
+    pub file_name: String,
+    pub file_size_bytes: u64,
+    pub duration_ms: u64,
+    pub created_at: String,
+    pub status: ImageStatus,
+}
+
+// ---------------------------------------------------------------------------
 // Conversations and messages
 // ---------------------------------------------------------------------------
 

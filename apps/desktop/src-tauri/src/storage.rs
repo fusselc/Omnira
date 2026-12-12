@@ -11,7 +11,7 @@ use crate::paths;
 use crate::types::{Conversation, Message, MessageRole, MessageStatus, ModelEntry, ModelStatus};
 
 pub struct Storage {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
 }
 
 /// Result of the conservative single-model orphan repair. `None` from
@@ -64,13 +64,44 @@ CREATE TABLE IF NOT EXISTS model_id_history (
 );
 CREATE INDEX IF NOT EXISTS idx_model_id_history_path
     ON model_id_history(normalized_path);
+
+CREATE TABLE IF NOT EXISTS image_models (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    file_size_bytes INTEGER NOT NULL,
+    format TEXT NOT NULL CHECK (format IN ('safetensors', 'gguf')),
+    architecture TEXT NOT NULL CHECK (architecture IN ('sd1', 'sd2', 'sdxl')),
+    added_at TEXT NOT NULL,
+    last_used_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS images (
+    id TEXT PRIMARY KEY,
+    model_id TEXT,
+    prompt TEXT NOT NULL,
+    negative_prompt TEXT,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    steps INTEGER NOT NULL,
+    cfg_scale REAL NOT NULL,
+    seed INTEGER NOT NULL,
+    sampler TEXT NOT NULL,
+    runtime_variant TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    file_size_bytes INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_images_created ON images(created_at);
 ";
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
@@ -87,7 +118,7 @@ fn model_status(path: &str) -> ModelStatus {
 
 /// Comparison key so the same GGUF file keeps one registry UUID across
 /// Remove then Add, even when separators or drive-letter case differ.
-fn normalize_model_path(path: &str) -> String {
+pub(crate) fn normalize_model_path(path: &str) -> String {
     let mut normalized = path.trim().replace('/', "\\");
     while normalized.contains("\\\\") {
         normalized = normalized.replace("\\\\", "\\");
@@ -116,7 +147,7 @@ impl Storage {
         Ok(storage)
     }
 
-    fn with<T>(
+    pub(crate) fn with<T>(
         &self,
         f: impl FnOnce(&Connection) -> Result<T, rusqlite::Error>,
     ) -> Result<T, AppError> {
