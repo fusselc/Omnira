@@ -199,15 +199,18 @@ valid checksum matches the pinned artifact. Refusing to continue.
     Write-Host "[ready ] $($artifact.Variant): $(Join-Path $extractDir $exeName)"
 }
 
-# Reserve the CUDA resource slot (tauri.conf.json binaries/cuda -> runtimes/cuda)
-# when CUDA was not fetched, and the sd slots when sd fetching was skipped,
-# so Tauri resource mapping still resolves to (empty) directories.
+# Reserve every Tauri resource slot (binaries/<variant> -> runtimes/<variant>)
+# so the mapping still resolves to an existing directory when a variant was
+# not fetched, and restore the tracked .gitkeep placeholders that extraction
+# wipes — tauri-build fails the compilation on a fresh clone/CI checkout
+# when a resource path is missing entirely.
+foreach ($variantDir in @("vulkan", "cpu", "cuda", "sd-vulkan", "sd-cpu")) {
+    $dir = Join-Path $BinDir $variantDir
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    New-Item -ItemType File -Force -Path (Join-Path $dir ".gitkeep") | Out-Null
+}
 if (-not $IncludeCuda) {
     $CudaPlaceholder = Join-Path $BinDir "cuda"
-    New-Item -ItemType Directory -Force -Path $CudaPlaceholder | Out-Null
-}
-if ($SkipSd) {
-    New-Item -ItemType Directory -Force -Path (Join-Path $BinDir "sd-vulkan"), (Join-Path $BinDir "sd-cpu") | Out-Null
 }
 
 Write-Host ""
