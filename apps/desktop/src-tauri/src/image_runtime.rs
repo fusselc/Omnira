@@ -772,15 +772,22 @@ fn classification_to_error(
 /// Incremental parser for `sd-cli` stdout: `\r`- or `\n`-delimited lines,
 /// ANSI `[K` sequences, partial chunks split mid-line, and the two step
 /// rates the pinned build prints (`3.15s/it` for the first step, then
-/// `4.26it/s`). Tensor-load bars (`1/1 - 0.35MB/s`) are told apart from
-/// sampling bars by the `sampling started` line, which also fixes the
-/// expected step total. There is deliberately no stall timeout: a cold
+/// `4.26it/s`). The `sampling started` line fixes the expected step total
+/// (`steps=N`): only bars whose total equals it, seen before
+/// `sample completed`, are sampling bars. That excludes the tensor-load
+/// bars the pinned build prints after that line (lazy UNet loading,
+/// `…/686 - …GB/s`, before the first step) and after sampling (VAE
+/// loading, `140/140 - …MB/s`, before `vae_decode completed`), which the
+/// pre-fix parser misreported as sampling (e.g. `sampling:140/686` on a
+/// 2-step CPU run). Tensor-load bars before `sampling started` still map
+/// to a single `Loading`. There is deliberately no stall timeout: a cold
 /// first step takes ~32 s on the spike host and that is normal.
 pub struct ProgressParser {
     pending: Vec<u8>,
     sampling_started: bool,
     sampling_total: Option<u32>,
     loading_emitted: bool,
+    sample_completed: bool,
     complete_seen: bool,
 }
 
@@ -791,6 +798,7 @@ impl Default for ProgressParser {
             sampling_started: false,
             sampling_total: None,
             loading_emitted: false,
+            sample_completed: false,
             complete_seen: false,
         }
     }
@@ -851,7 +859,12 @@ impl ProgressParser {
             return events;
         }
         if line.contains("sample completed") {
-            events.push(ImageJobEvent::Decoding);
+            // Decoding is emitted exactly once, at the transition out of
+            // sampling; later bars (VAE tensor loading) are not sampling.
+            if !self.sample_completed {
+                self.sample_completed = true;
+                events.push(ImageJobEvent::Decoding);
+            }
             return events;
         }
         if line.contains("save result image") {
@@ -864,12 +877,20 @@ impl ProgressParser {
             return events;
         }
         if let Some((step, total, eta)) = parse_progress_bar(line) {
-            let is_sampling = self.sampling_started
-                || self
-                    .sampling_total
-                    .is_some_and(|expected| expected == total);
-            if is_sampling {
-                events.push(ImageJobEvent::Sampling { step, total, eta });
+            if self.sample_completed {
+                // Post-sampling bar (e.g. VAE loading `140/140 - …MB/s`
+                // after `sample completed`): never Sampling again.
+                return events;
+            }
+            if self.sampling_started {
+                // `steps=N` from the `sampling started` line is
+                // authoritative. Bars with any other total in this window
+                // are tensor loads the worker performs after that line
+                // but before the first step (e.g. `150/686 - …GB/s`):
+                // ignore them rather than reporting a bogus step/total.
+                if self.sampling_total == Some(total) {
+                    events.push(ImageJobEvent::Sampling { step, total, eta });
+                }
             } else {
                 // Tensor-loading bar, e.g. `|####| 1/1 - 0.35MB/s`.
                 self.loading_once(&mut events);
@@ -947,10 +968,19 @@ fn parse_progress_bar(line: &str) -> Option<(u32, u32, Option<String>)> {
         if total == 0 || step > total || !line[i..].trim_start().starts_with("- ") {
             continue;
         }
+        // The ETA is a leading `mm:ss` token. Real captures glue a `[W]`
+        // host-memory warning directly after the ANSI sequence of the
+        // first sampling bar (`… ETA 00:23\x1b[K[W] host memory …`), so
+        // taking the rest of the line would leak that warning as the ETA.
         let eta = line
             .split("ETA ")
             .nth(1)
-            .map(|rest| rest.trim().trim_end_matches("[K").trim().to_string())
+            .map(|rest| {
+                rest.trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == ':')
+                    .collect::<String>()
+            })
             .filter(|value| !value.is_empty());
         return Some((step, total, eta));
     }
@@ -1502,6 +1532,328 @@ mod tests {
                 total: 20,
                 eta: None,
             }]
+        );
+    }
+
+    // -- Progress parser: captured real stdout (2-step, 512x512 runs) ------
+    //
+    // Byte-verbatim stdout from direct pinned `sd-cli` runs (CPU and
+    // Vulkan slots, `--steps 2`, neutral prompt file; the prompt never
+    // appears in stdout). Full model/output paths are redacted to the
+    // placeholders below; progress-bar bytes (including `\r`, `\x1b[K`,
+    // and the `[W]` host-memory warning glued after the first step bar)
+    // are unchanged. Both captures print `sampling started … steps=2`,
+    // then `…/686` tensor-load bars, then the true `1/2`/`2/2` bars,
+    // then a `140/140` VAE-load bar after `sample completed`.
+
+    fn cpu_capture_fixture() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"[I] Detected model family: SD 1.x (v1-5-pruned-emaonly.safetensors) --- generation.cpp:139\n");
+        bytes.extend_from_slice(b"[I] loading 1/1145 tensors from E:\\models\\model.safetensors --- model_loader.cpp:1226\n");
+        bytes.extend_from_slice(b"\r  |##################################################| 1/1 -   0.17MB/s\x1b[K");
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(b"[I] loading tensors completed, taking 0.02s (read: 0.00s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1490\n");
+        bytes.extend_from_slice(b"[I] flash attention auto: CPU -> on (CPU) --- flash_attn.cpp:77\n");
+        bytes.extend_from_slice(b"[I] conv2d direct auto: CPU -> off (no implicit GEMM path) --- conv_direct.cpp:90\n");
+        bytes.extend_from_slice(b"[I] conv3d direct auto: CPU -> off (no implicit GEMM path) --- conv_direct.cpp:90\n");
+        bytes.extend_from_slice(b"[I] Diffusion model weights: 2155.33 MiB --- model_runtime.cpp:504\n");
+        bytes.extend_from_slice(b"[I] Conditioner model weights: 469.44 MiB --- model_runtime.cpp:504\n");
+        bytes.extend_from_slice(b"[I] using VAE for encoding / decoding --- component_builders.cpp:187\n");
+        bytes.extend_from_slice(b"[I] VAE weights: 159.68 MiB --- model_runtime.cpp:504\n");
+        bytes.extend_from_slice(b"[I] loading 196/1145 tensors from E:\\models\\model.safetensors --- model_loader.cpp:1226\n");
+        bytes.extend_from_slice(b"\r  |########################################          | 154/196 -   1.07GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |##################################################| 196/196 -   1.12GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(b"[I] loading tensors completed, taking 0.41s (read: 0.28s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1490\n");
+        bytes.extend_from_slice(b"[I] encode_prompt completed in 607.64 ms --- executor.cpp:249\n");
+        bytes.extend_from_slice(b"[I] encode_prompt completed in 198.79 ms --- executor.cpp:249\n");
+        bytes.extend_from_slice(b"[I] running in eps-prediction mode --- denoising_parameterization.cpp:55\n");
+        bytes.extend_from_slice(b"[I] get_sigmas with discrete scheduler --- denoiser.hpp:1131\n");
+        bytes.extend_from_slice(b"[I] sampling started: method=euler_a, steps=2 --- sampling.cpp:59\n");
+        bytes.extend_from_slice(b"[I] loading 686/1145 tensors from E:\\models\\model.safetensors --- model_loader.cpp:1226\n");
+        bytes.extend_from_slice(b"\r  |###########                                       | 150/686 - 645.13MB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |#################                                 | 233/686 -   1.38GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |#####################                             | 286/686 -   1.51GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |########################                          | 320/686 -   1.46GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |###############################                   | 418/686 -   1.46GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |###############################                   | 424/686 -   1.35GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |##################################                | 462/686 -   1.37GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |#####################################             | 498/686 -   1.41GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |######################################            | 516/686 -   1.35GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |#########################################         | 552/686 -   1.30GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |##################################################| 677/686 -   1.39GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |##################################################| 686/686 -   1.29GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(b"[I] loading tensors completed, taking 2.49s (read: 1.69s, memcpy: 0.00s, convert: 0.52s, copy_to_backend: 0.00s) --- model_loader.cpp:1490\n");
+        bytes.extend_from_slice(b"\r  |=========================>                        | 1/2 -  23.19s/it - ETA 00:23\x1b[K");
+        bytes.extend_from_slice(b"[W] host memory precheck estimated 0 bytes available for 94375856 host bytes and 0 pending device commit bytes (latest available physical RAM 3674603520 bytes, process commit 1072185344 bytes). Trying allocation --- residency_capacity.cpp:254\n");
+        bytes.extend_from_slice(b"\r  |==================================================| 2/2 -  20.56s/it\x1b[K");
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(b"[I] sample completed in 43.77 s --- executor.cpp:249\n");
+        bytes.extend_from_slice(b"[I] loading 140/1145 tensors from E:\\models\\model.safetensors --- model_loader.cpp:1226\n");
+        bytes.extend_from_slice(b"\r  |##################################################| 140/140 - 934.60MB/s\x1b[K");
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(b"[I] loading tensors completed, taking 0.20s (read: 0.13s, memcpy: 0.00s, convert: 0.05s, copy_to_backend: 0.00s) --- model_loader.cpp:1490\n");
+        bytes.extend_from_slice(b"[I] vae_decode completed in 36.10 s --- executor.cpp:249\n");
+        bytes.extend_from_slice(b"[I] save result image 0 to 'E:\\stage\\job\\out.png' (success) --- main.cpp:480\n");
+        bytes.extend_from_slice(b"[I] 1/1 images saved --- main.cpp:556\n");
+        bytes
+    }
+
+    fn vulkan_capture_fixture() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"[I] Detected model family: SD 1.x (v1-5-pruned-emaonly.safetensors) --- generation.cpp:139\n");
+        bytes.extend_from_slice(b"[I] loading 1/1145 tensors from E:\\models\\model.safetensors --- model_loader.cpp:1226\n");
+        bytes.extend_from_slice(b"\r  |##################################################| 1/1 -   0.38MB/s\x1b[K");
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(b"[I] loading tensors completed, taking 0.01s (read: 0.00s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.00s) --- model_loader.cpp:1490\n");
+        bytes.extend_from_slice(b"[I] flash attention auto: Vulkan0 -> on (Vulkan NVIDIA RTX) --- flash_attn.cpp:89\n");
+        bytes.extend_from_slice(b"[I] conv2d direct auto: Vulkan0 -> on (probe: im2col 0.356 ms, direct 0.271 ms) --- conv_direct.cpp:83\n");
+        bytes.extend_from_slice(b"[I] conv3d direct auto: Vulkan0 -> on (probe: im2col 0.473 ms, direct 0.391 ms) --- conv_direct.cpp:83\n");
+        bytes.extend_from_slice(b"[I] Diffusion model weights: 2155.33 MiB --- model_runtime.cpp:504\n");
+        bytes.extend_from_slice(b"[I] Conditioner model weights: 469.44 MiB --- model_runtime.cpp:504\n");
+        bytes.extend_from_slice(b"[I] using VAE for encoding / decoding --- component_builders.cpp:187\n");
+        bytes.extend_from_slice(b"[I] VAE weights: 159.68 MiB --- model_runtime.cpp:504\n");
+        bytes.extend_from_slice(b"[I] loading 196/1145 tensors from E:\\models\\model.safetensors --- model_loader.cpp:1226\n");
+        bytes.extend_from_slice(b"\r  |###################################               | 136/196 - 965.44MB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |##################################################| 196/196 -   1.02GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(b"[I] loading tensors completed, taking 0.45s (read: 0.27s, memcpy: 0.00s, convert: 0.00s, copy_to_backend: 0.04s) --- model_loader.cpp:1490\n");
+        bytes.extend_from_slice(b"[I] encode_prompt completed in 496.69 ms --- executor.cpp:249\n");
+        bytes.extend_from_slice(b"[I] encode_prompt completed in 18.81 ms --- executor.cpp:249\n");
+        bytes.extend_from_slice(b"[I] running in eps-prediction mode --- denoising_parameterization.cpp:55\n");
+        bytes.extend_from_slice(b"[I] get_sigmas with discrete scheduler --- denoiser.hpp:1131\n");
+        bytes.extend_from_slice(b"[I] sampling started: method=euler_a, steps=2 --- sampling.cpp:59\n");
+        bytes.extend_from_slice(b"[I] loading 686/1145 tensors from E:\\models\\model.safetensors --- model_loader.cpp:1226\n");
+        bytes.extend_from_slice(b"\r  |########                                          | 106/686 - 278.11MB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |##############                                    | 191/686 -   1.01GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |###################                               | 250/686 -   1.15GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |######################                            | 300/686 -   1.27GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |#########################                         | 337/686 -   1.33GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |###############################                   | 418/686 -   1.25GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |##################################                | 456/686 -   1.36GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |#####################################             | 498/686 -   1.45GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |########################################          | 538/686 -   1.44GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |################################################  | 656/686 -   1.55GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r  |##################################################| 686/686 -   1.45GB/s\x1b[K");
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(b"[I] loading tensors completed, taking 2.21s (read: 1.31s, memcpy: 0.00s, convert: 0.39s, copy_to_backend: 0.23s) --- model_loader.cpp:1490\n");
+        bytes.extend_from_slice(b"\r  |=========================>                        | 1/2 -   2.74s/it\x1b[K");
+        bytes.extend_from_slice(b"[W] host memory precheck estimated 0 bytes available for 76905200 host bytes and 0 pending device commit bytes (latest available physical RAM 6211207168 bytes, process commit 1022869504 bytes). Trying allocation --- residency_capacity.cpp:254\n");
+        bytes.extend_from_slice(b"\r  |==================================================| 2/2 -   2.75it/s\x1b[K");
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(b"[I] sample completed in 3.11 s --- executor.cpp:249\n");
+        bytes.extend_from_slice(b"[I] loading 140/1145 tensors from E:\\models\\model.safetensors --- model_loader.cpp:1226\n");
+        bytes.extend_from_slice(b"\r  |##################################################| 140/140 - 939.25MB/s\x1b[K");
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(b"[I] loading tensors completed, taking 0.20s (read: 0.08s, memcpy: 0.00s, convert: 0.03s, copy_to_backend: 0.02s) --- model_loader.cpp:1490\n");
+        bytes.extend_from_slice(b"[I] vae_decode completed in 668.75 ms --- executor.cpp:249\n");
+        bytes.extend_from_slice(b"[I] save result image 0 to 'E:\\stage\\job\\out.png' (success) --- main.cpp:480\n");
+        bytes.extend_from_slice(b"[I] 1/1 images saved --- main.cpp:556\n");
+        bytes
+    }
+
+    fn find_subslice(haystack: &[u8], needle: &[u8]) -> usize {
+        haystack
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .expect("fixture needle must be present")
+    }
+
+    /// Feed `capture` split at the given ascending byte offsets, then flush.
+    fn replay_capture(capture: &[u8], splits: &[usize]) -> Vec<ImageJobEvent> {
+        let mut parser = ProgressParser::default();
+        let mut events = Vec::new();
+        let mut prev = 0;
+        for &split in splits {
+            assert!(prev < split && split < capture.len(), "split out of order");
+            events.extend(parser.feed_bytes(&capture[prev..split]));
+            prev = split;
+        }
+        events.extend(parser.feed_bytes(&capture[prev..]));
+        events.extend(parser.finish());
+        events
+    }
+
+    /// The same capture must parse identically fed whole, one byte at a
+    /// time (every boundary, including mid-ANSI), and split at awkward
+    /// offsets: inside the first `/686` tensor bar, inside the first true
+    /// `1/2` bar, and between `ESC`, `[`, and `K` of its ANSI sequence.
+    fn replay_capture_all_chunkings(capture: &[u8]) -> Vec<ImageJobEvent> {
+        let whole = replay_capture(capture, &[]);
+
+        let mut parser = ProgressParser::default();
+        let mut one_byte_at_a_time = Vec::new();
+        for chunk in capture.chunks(1) {
+            one_byte_at_a_time.extend(parser.feed_bytes(chunk));
+        }
+        one_byte_at_a_time.extend(parser.finish());
+        assert_eq!(one_byte_at_a_time, whole, "1-byte chunking changed events");
+
+        let tensor_bar = find_subslice(capture, b"/686 -");
+        let first_step = find_subslice(capture, b"| 1/2 -");
+        let esc = first_step + find_subslice(&capture[first_step..], b"\x1b[K");
+        let awkward = replay_capture(
+            capture,
+            &[tensor_bar + 2, first_step + 3, esc + 1, esc + 2],
+        );
+        assert_eq!(awkward, whole, "awkward splits changed events");
+        whole
+    }
+
+    fn assert_capture_events(events: &[ImageJobEvent]) {
+        let sampling: Vec<(u32, u32)> = events
+            .iter()
+            .filter_map(|event| match event {
+                ImageJobEvent::Sampling { step, total, .. } => Some((*step, *total)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sampling,
+            vec![(1, 2), (2, 2)],
+            "only the true 1/2 and 2/2 step bars may surface: {events:?}"
+        );
+        for expected in [
+            ImageJobEvent::Loading,
+            ImageJobEvent::Decoding,
+            ImageJobEvent::Saved,
+            ImageJobEvent::Complete,
+        ] {
+            assert_eq!(
+                events.iter().filter(|event| **event == expected).count(),
+                1,
+                "expected exactly one {expected:?}: {events:?}"
+            );
+        }
+        let position = |needle: &ImageJobEvent| {
+            events
+                .iter()
+                .position(|event| event == needle)
+                .expect("event must be present")
+        };
+        let decoding = position(&ImageJobEvent::Decoding);
+        assert!(
+            !events[decoding..]
+                .iter()
+                .any(|event| matches!(event, ImageJobEvent::Sampling { .. })),
+            "no Sampling after Decoding: {events:?}"
+        );
+        let first_sampling = events
+            .iter()
+            .position(|event| matches!(event, ImageJobEvent::Sampling { .. }))
+            .expect("sampling must be present");
+        assert!(position(&ImageJobEvent::Loading) < first_sampling);
+        assert!(first_sampling < decoding);
+        assert!(decoding < position(&ImageJobEvent::Saved));
+        assert!(position(&ImageJobEvent::Saved) < position(&ImageJobEvent::Complete));
+    }
+
+    #[test]
+    fn parser_replays_captured_cpu_stdout() {
+        let events = replay_capture_all_chunkings(&cpu_capture_fixture());
+        assert_capture_events(&events);
+        let sampling: Vec<ImageJobEvent> = events
+            .into_iter()
+            .filter(|event| matches!(event, ImageJobEvent::Sampling { .. }))
+            .collect();
+        assert_eq!(
+            sampling,
+            vec![
+                ImageJobEvent::Sampling {
+                    step: 1,
+                    total: 2,
+                    eta: Some("00:23".to_string()),
+                },
+                ImageJobEvent::Sampling {
+                    step: 2,
+                    total: 2,
+                    eta: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parser_replays_captured_vulkan_stdout() {
+        let events = replay_capture_all_chunkings(&vulkan_capture_fixture());
+        assert_capture_events(&events);
+        let sampling: Vec<ImageJobEvent> = events
+            .into_iter()
+            .filter(|event| matches!(event, ImageJobEvent::Sampling { .. }))
+            .collect();
+        assert_eq!(
+            sampling,
+            vec![
+                ImageJobEvent::Sampling {
+                    step: 1,
+                    total: 2,
+                    eta: None,
+                },
+                ImageJobEvent::Sampling {
+                    step: 2,
+                    total: 2,
+                    eta: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parser_ignores_mismatched_and_post_sampling_bars() {
+        let mut parser = ProgressParser::default();
+        let mut events = Vec::new();
+        // Tensor-load bar before sampling starts: the one Loading event.
+        events.extend(parser.feed_bytes(
+            b"  |##################################################| 1/1 -   0.35MB/s [K\n",
+        ));
+        events.extend(
+            parser.feed_bytes(b"[I] sampling started: method=euler_a, steps=2 --- sampling.cpp:59\n"),
+        );
+        // Mismatched-total bars while sampling has started but before
+        // `sample completed` (lazy tensor loading): ignored, and not
+        // re-emitted as Loading either.
+        assert!(parser
+            .feed_bytes(b"  |#####| 140/686 - 5.2it/s [K\n")
+            .is_empty());
+        events.extend(parser.feed_bytes(b"  |=====> | 1/2 - 23.19s/it - ETA 00:23 [K\n"));
+        assert!(parser
+            .feed_bytes(b"  |##################################################| 686/686 - 1.29GB/s [K\n")
+            .is_empty());
+        events.extend(parser.feed_bytes(b"  |==================================================| 2/2 - 20.56s/it [K\n"));
+        events.extend(parser.feed_bytes(b"[I] sample completed in 43.77 s --- executor.cpp:249\n"));
+        // A repeated completion line must not emit Decoding twice.
+        assert!(parser
+            .feed_bytes(b"[I] sample completed in 43.77 s --- executor.cpp:249\n")
+            .is_empty());
+        // Post-sampling bars are ignored: no Sampling after Decoding.
+        assert!(parser
+            .feed_bytes(b"  |#####| 140/686 - 5.2it/s [K\n")
+            .is_empty());
+        assert!(parser
+            .feed_bytes(b"  |##################################################| 140/140 - 934.60MB/s [K\n")
+            .is_empty());
+        events.extend(parser.feed_bytes(
+            b"[I] vae_decode completed in 36.10 s --- executor.cpp:249\n[I] save result image 0 to 'E:\\stage\\job\\out.png' (success) --- main.cpp:480\n[I] 1/1 images saved --- main.cpp:556\n",
+        ));
+        assert_eq!(
+            events,
+            vec![
+                ImageJobEvent::Loading,
+                ImageJobEvent::Sampling {
+                    step: 1,
+                    total: 2,
+                    eta: Some("00:23".to_string()),
+                },
+                ImageJobEvent::Sampling {
+                    step: 2,
+                    total: 2,
+                    eta: None,
+                },
+                ImageJobEvent::Decoding,
+                ImageJobEvent::Saved,
+                ImageJobEvent::Complete,
+            ]
         );
     }
 

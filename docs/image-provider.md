@@ -104,9 +104,14 @@ plain-language status ("Loading model...", "Generating...", "Running locally").
   per second (the final step always gets through).
 - Progress arrives as `\r`-delimited ANSI bars (`ESC[K` or a bare `[K` left
   in captures) at two rates: `3.15s/it` for the first step, then `it/s`.
-  The parser is incremental (partial chunks split mid-line are buffered)
-  and tells tensor-load bars apart from sampling bars via the
-  `sampling started` line. There is no stall timeout: a cold first step
+  The parser is incremental (partial chunks split mid-line are buffered).
+  The `steps=N` total on the `sampling started` line is authoritative:
+  only bars whose total equals it, before `sample completed`, are
+  sampling bars. Tensor-load bars also occur after `sampling started`
+  (lazy loading, `…/686`) and after `sample completed` (VAE loading,
+  `140/140`); those are ignored as sampling (pre-start tensor bars map
+  to the single `loading` event), and `decoding` is emitted exactly once
+  at `sample completed`. There is no stall timeout: a cold first step
   legitimately takes ~32 s on the spike host, and CPU generations run for
   minutes.
 - All other stdout is discarded unread. stderr is kept only as a bounded
