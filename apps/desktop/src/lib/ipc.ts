@@ -48,6 +48,47 @@ export function isAppError(e: unknown): e is AppError {
   );
 }
 
+/**
+ * Image-surface copy mirror (docs/design-principles.md section 3): the
+ * Rust core already words image-path errors for the Create surface
+ * (`AppError::new_for_image` in errors.rs); this map re-applies the same
+ * wording by code at the Create render site, keyed by the existing
+ * taxonomy code, so browser mock-mode errors (which carry generic copy)
+ * read identically. Codes not listed keep the error unchanged, and the
+ * chat surface never calls this helper.
+ */
+const IMAGE_SURFACE_COPY: Partial<Record<ErrorCode, readonly [string, string]>> = {
+  RuntimeMissing: ["The image engine is missing.", "Reinstall Omnira."],
+  RuntimeFailedToStart: [
+    "The image engine could not start.",
+    "Try again; if it keeps failing, check Advanced Diagnostics.",
+  ],
+  ModelFileMissing: [
+    "This model's file has moved or been deleted.",
+    "Move the file back to its original location, or remove the entry.",
+  ],
+  ModelFormatInvalid: [
+    "This file does not look like a valid image model.",
+    "Choose a .safetensors or .gguf image model file.",
+  ],
+  InsufficientMemory: [
+    "There is not enough memory to create this image.",
+    "Close other apps, unload the chat model if it is running, or try a smaller image size.",
+  ],
+  GenerationCancelled: ["Image generation stopped.", "No image was saved."],
+  GenerationFailed: [
+    "The image could not be created.",
+    "Try again; if it keeps failing, check Advanced Diagnostics.",
+  ],
+};
+
+/** Reword an error's friendly copy for the image (Create) surface. */
+export function forImageSurface(error: AppError): AppError {
+  const copy = IMAGE_SURFACE_COPY[error.code];
+  if (!copy) return error;
+  return { ...error, message: copy[0], suggested_action: copy[1] };
+}
+
 /** Normalize any thrown value into an AppError (streaming module ownership,
  *  docs/architecture.md section 8). */
 export function toAppError(e: unknown): AppError {

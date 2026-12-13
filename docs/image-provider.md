@@ -101,8 +101,10 @@ plain-language status ("Loading model...", "Generating...", "Running locally").
   active is rejected; the UI disables the action.
 - Image and chat may coexist. Starting an image job does **not** unload the
   chat model. If the worker fails with memory exhaustion, the error maps to
-  `InsufficientMemory` and the suggested action is to unload the chat model and
-  try again.
+  `InsufficientMemory` at any phase (sampling or decode); its image-surface
+  suggested action covers both causes: unload the chat model if it is
+  running, or try a smaller image size (see
+  [design-principles.md](design-principles.md) section 3).
 
 ### Progress
 
@@ -184,12 +186,21 @@ introduced in the Rust taxonomy (and `docs/design-principles.md`) by the
 Step 3 supervisor PR; their friendly copy lives in `errors.rs` and is
 mirrored in `src/lib/ipc.ts`. Out-of-range generate requests rejected by
 supervisor validation before spawn map to `GenerationFailed` with the
-offending field named in the prompt-free detail.
+offending field named in the prompt-free detail. Friendly copy is
+surface-aware: image-path errors use the image-surface wording in
+[design-principles.md](design-principles.md) section 3 for the codes whose
+shared copy names chat concepts (one code, one copy per surface; the chat
+surface is unchanged). Failure classification is phase-aware: a
+backend-init classification only applies before sampling begins (it maps
+to `RuntimeFailedToStart` and permits the one Vulkan-to-CPU fallback);
+after sampling begins the same markers map to `GenerationFailed` with no
+fallback, while memory-exhaustion markers map to `InsufficientMemory` in
+every phase.
 
 | Code | Meaning in image context | Normalized by |
 |---|---|---|
 | `RuntimeMissing` | Bundled `sd-cli` variant not found | Rust core |
-| `RuntimeFailedToStart` | No variant probed successfully, or spawn failed | Rust core |
+| `RuntimeFailedToStart` | No variant probed successfully, spawn failed, or backend-init failure before sampling began | Rust core |
 | `ModelFileMissing` | Registered image model file moved or deleted | Rust core |
 | `ModelFormatInvalid` | Header sniff failed (not safetensors/GGUF, corrupt, or excluded format such as `.ckpt`) | Rust core |
 | `ImageModelUnsupported` | Valid file, but the architecture is outside v1 scope (for example FLUX, SD3) | Rust core |

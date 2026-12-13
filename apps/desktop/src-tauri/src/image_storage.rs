@@ -49,15 +49,15 @@ const MAX_PNG_CHUNK_BYTES: usize = 64 << 20;
 const GGUF_MAGIC: [u8; 4] = *b"GGUF";
 
 fn invalid(detail: impl Into<String>) -> AppError {
-    AppError::new(ErrorCode::ModelFormatInvalid, Some(detail.into()))
+    AppError::new_for_image(ErrorCode::ModelFormatInvalid, Some(detail.into()))
 }
 
 fn unsupported(detail: impl Into<String>) -> AppError {
-    AppError::new(ErrorCode::ImageModelUnsupported, Some(detail.into()))
+    AppError::new_for_image(ErrorCode::ImageModelUnsupported, Some(detail.into()))
 }
 
 fn output_failed(detail: impl Into<String>) -> AppError {
-    AppError::new(ErrorCode::OutputWriteFailed, Some(detail.into()))
+    AppError::new_for_image(ErrorCode::OutputWriteFailed, Some(detail.into()))
 }
 
 /// Result of a successful header sniff: format + architecture + file size.
@@ -89,7 +89,7 @@ pub struct SniffedImageModel {
 /// - corrupt/truncated anything -> `ModelFormatInvalid`
 pub fn sniff_image_model(path: &Path) -> Result<SniffedImageModel, AppError> {
     if !path.is_file() {
-        return Err(AppError::new(
+        return Err(AppError::new_for_image(
             ErrorCode::ModelFileMissing,
             Some("image model file not found".into()),
         ));
@@ -105,7 +105,7 @@ pub fn sniff_image_model(path: &Path) -> Result<SniffedImageModel, AppError> {
     let mut file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::ModelFileMissing,
                 Some("image model file not found".into()),
             ));
@@ -541,7 +541,7 @@ impl Storage {
         match self.image_model_by_path(path)? {
             Some(entry) => Ok(entry),
             None => Err(inserted.err().unwrap_or_else(|| {
-                AppError::new(
+                AppError::new_for_image(
                     ErrorCode::BackendUnavailable,
                     Some("image model insert failed".into()),
                 )
@@ -633,7 +633,7 @@ impl Storage {
     pub fn rename_image_model(&self, id: &str, name: &str) -> Result<(), AppError> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::UnknownRuntimeError,
                 Some("Image model name cannot be empty".into()),
             ));
@@ -851,7 +851,7 @@ impl Storage {
     /// ("Blocked while a job is active").
     pub fn clear_images(&self, images_dir: &Path, image_job_active: bool) -> Result<(), AppError> {
         if image_job_active {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::GenerationFailed,
                 Some("clearing images is blocked while an image job is active".into()),
             ));

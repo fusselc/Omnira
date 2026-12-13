@@ -179,7 +179,7 @@ impl ImageJobCancel {
 // ---------------------------------------------------------------------------
 
 fn validation_error(detail: impl Into<String>) -> AppError {
-    AppError::new(ErrorCode::GenerationFailed, Some(detail.into()))
+    AppError::new_for_image(ErrorCode::GenerationFailed, Some(detail.into()))
 }
 
 fn validate_dimension(name: &str, value: u32) -> Result<(), AppError> {
@@ -282,7 +282,7 @@ fn resolve_sd_binary(
         .into_iter()
         .find(|p| p.is_file())
         .ok_or_else(|| {
-            AppError::new(
+            AppError::new_for_image(
                 ErrorCode::RuntimeMissing,
                 Some(format!("no {} sd-cli.exe found", variant_dir_name(variant))),
             )
@@ -354,7 +354,7 @@ where
         match attempt(variant).await {
             VariantAttempt::Success(outcome) => return Ok(outcome),
             VariantAttempt::Cancelled => {
-                return Err(AppError::new(ErrorCode::GenerationCancelled, None));
+                return Err(AppError::new_for_image(ErrorCode::GenerationCancelled, None));
             }
             VariantAttempt::Failed { error, fallback } => {
                 if first_failure.is_none() {
@@ -367,7 +367,7 @@ where
         }
     }
     Err(first_failure.unwrap_or_else(|| {
-        AppError::new(
+        AppError::new_for_image(
             ErrorCode::RuntimeMissing,
             Some("no image runtime variant attempted".into()),
         )
@@ -431,7 +431,7 @@ async fn spawn_and_wait_version(
     cmd.creation_flags(runtime::CREATE_NO_WINDOW);
 
     let mut child = cmd.spawn().map_err(|e| VariantAttempt::Failed {
-        error: AppError::new(
+        error: AppError::new_for_image(
             if e.kind() == std::io::ErrorKind::NotFound {
                 ErrorCode::RuntimeMissing
             } else {
@@ -445,7 +445,7 @@ async fn spawn_and_wait_version(
         if let Err(e) = process::supervise(pid) {
             kill_and_reap(&mut child).await;
             return Err(VariantAttempt::Failed {
-                error: AppError::new(
+                error: AppError::new_for_image(
                     ErrorCode::RuntimeFailedToStart,
                     Some(format!("job object assignment failed: {e}")),
                 ),
@@ -462,7 +462,7 @@ async fn spawn_and_wait_version(
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
                 return Err(VariantAttempt::Failed {
-                    error: AppError::new(
+                    error: AppError::new_for_image(
                         ErrorCode::RuntimeFailedToStart,
                         Some(format!("image runtime probe exited: {status}")),
                     ),
@@ -472,7 +472,7 @@ async fn spawn_and_wait_version(
             Ok(None) => tokio::time::sleep(Duration::from_millis(25)).await,
             Err(e) => {
                 return Err(VariantAttempt::Failed {
-                    error: AppError::new(
+                    error: AppError::new_for_image(
                         ErrorCode::RuntimeFailedToStart,
                         Some(format!("image runtime probe wait failed: {e}")),
                     ),
@@ -781,7 +781,7 @@ fn classification_to_error(
         "sd-cli {variant:?} exited {status}; classification={classification:?}; \
          sampling_started={sampling_started}"
     );
-    (AppError::new(code, Some(detail)), fallback)
+    (AppError::new_for_image(code, Some(detail)), fallback)
 }
 
 // ---------------------------------------------------------------------------
@@ -1054,7 +1054,7 @@ pub async fn run_job(
 ) -> Result<ImageJobOutcome, AppError> {
     validate_request(request)?;
     if !request.model_path.is_file() {
-        return Err(AppError::new(
+        return Err(AppError::new_for_image(
             ErrorCode::ModelFileMissing,
             Some("image model file not found".into()),
         ));
@@ -1141,7 +1141,7 @@ async fn execute_on_variant(
         Ok(guard) => guard,
         Err(e) => {
             return VariantAttempt::Failed {
-                error: AppError::new(
+                error: AppError::new_for_image(
                     ErrorCode::OutputWriteFailed,
                     Some(format!("prompt file write failed: {e}")),
                 ),
@@ -1153,7 +1153,7 @@ async fn execute_on_variant(
     if let Some(parent) = spec.output_path.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
             return VariantAttempt::Failed {
-                error: AppError::new(
+                error: AppError::new_for_image(
                     ErrorCode::OutputWriteFailed,
                     Some(format!("output directory create failed: {e}")),
                 ),
@@ -1163,7 +1163,7 @@ async fn execute_on_variant(
     }
     if spec.output_path.is_dir() {
         return VariantAttempt::Failed {
-            error: AppError::new(
+            error: AppError::new_for_image(
                 ErrorCode::OutputWriteFailed,
                 Some("output path is a directory".into()),
             ),
@@ -1205,7 +1205,7 @@ async fn execute_on_variant(
         Ok(child) => child,
         Err(e) => {
             return VariantAttempt::Failed {
-                error: AppError::new(
+                error: AppError::new_for_image(
                     if e.kind() == std::io::ErrorKind::NotFound {
                         ErrorCode::RuntimeMissing
                     } else {
@@ -1223,7 +1223,7 @@ async fn execute_on_variant(
         if let Err(e) = process::supervise(pid) {
             kill_and_reap(&mut child).await;
             return VariantAttempt::Failed {
-                error: AppError::new(
+                error: AppError::new_for_image(
                     ErrorCode::RuntimeFailedToStart,
                     Some(format!("job object assignment failed: {e}")),
                 ),
@@ -1319,7 +1319,7 @@ async fn execute_on_variant(
             Ok(None) => tokio::time::sleep(Duration::from_millis(25)).await,
             Err(e) => {
                 return VariantAttempt::Failed {
-                    error: AppError::new(
+                    error: AppError::new_for_image(
                         ErrorCode::RuntimeFailedToStart,
                         Some(format!("image runtime wait failed: {e}")),
                     ),
@@ -1357,7 +1357,7 @@ async fn execute_on_variant(
 
     if !spec.output_path.is_file() {
         return VariantAttempt::Failed {
-            error: AppError::new(
+            error: AppError::new_for_image(
                 ErrorCode::OutputWriteFailed,
                 Some("image runtime exited successfully without producing output".into()),
             ),
@@ -2346,7 +2346,7 @@ mod tests {
                     recorded.lock().unwrap().push(variant);
                     match variant {
                         Vulkan => VariantAttempt::Failed {
-                            error: AppError::new(
+                            error: AppError::new_for_image(
                                 ErrorCode::RuntimeFailedToStart,
                                 Some("no Vulkan device".into()),
                             ),
@@ -2366,7 +2366,7 @@ mod tests {
         let outcome: Result<ImageRuntimeVariant, AppError> =
             run_attempts(vec![Vulkan, Cpu], |variant| async move {
                 VariantAttempt::Failed {
-                    error: AppError::new(
+                    error: AppError::new_for_image(
                         ErrorCode::RuntimeFailedToStart,
                         Some(format!("{variant:?} failed")),
                     ),
@@ -2390,7 +2390,7 @@ mod tests {
                 async move {
                     recorded.lock().unwrap().push(variant);
                     VariantAttempt::Failed {
-                        error: AppError::new(ErrorCode::ModelLoadFailed, Some("bad model".into())),
+                        error: AppError::new_for_image(ErrorCode::ModelLoadFailed, Some("bad model".into())),
                         fallback: false,
                     }
                 }

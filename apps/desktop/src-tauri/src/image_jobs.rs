@@ -119,7 +119,7 @@ pub fn validate_dimensions_for_architecture(
     let bounds = architecture_dimension_bounds(architecture);
     for (name, value) in [("width", width), ("height", height)] {
         if value < bounds.min_dimension || value > bounds.max_dimension {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::GenerationFailed,
                 Some(format!(
                     "invalid generate request: {name}={value} outside {}..={} for architecture {}",
@@ -130,7 +130,7 @@ pub fn validate_dimensions_for_architecture(
             ));
         }
         if value % bounds.dimension_multiple != 0 {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::GenerationFailed,
                 Some(format!(
                     "invalid generate request: {name}={value} is not a multiple of {} for architecture {}",
@@ -151,22 +151,22 @@ fn resolve_usable_image_model(
     model_id: &str,
 ) -> Result<ImageModelEntry, AppError> {
     let model = storage.get_image_model(model_id)?.ok_or_else(|| {
-        AppError::new(
+        AppError::new_for_image(
             ErrorCode::ModelFileMissing,
             Some("unknown image model id".into()),
         )
     })?;
     match model.status {
         ImageModelStatus::Ok => Ok(model),
-        ImageModelStatus::Missing => Err(AppError::new(
+        ImageModelStatus::Missing => Err(AppError::new_for_image(
             ErrorCode::ModelFileMissing,
             Some("image model file is missing".into()),
         )),
-        ImageModelStatus::Invalid => Err(AppError::new(
+        ImageModelStatus::Invalid => Err(AppError::new_for_image(
             ErrorCode::ModelFormatInvalid,
             Some("image model file is invalid".into()),
         )),
-        ImageModelStatus::Unsupported => Err(AppError::new(
+        ImageModelStatus::Unsupported => Err(AppError::new_for_image(
             ErrorCode::ImageModelUnsupported,
             Some("image model architecture is unsupported".into()),
         )),
@@ -296,7 +296,7 @@ impl ImageJobManager {
         if self.lock().reconciled {
             Ok(())
         } else {
-            Err(AppError::new(
+            Err(AppError::new_for_image(
                 ErrorCode::BackendUnavailable,
                 Some("image storage reconciliation has not completed".into()),
             ))
@@ -316,25 +316,25 @@ impl ImageJobManager {
     fn claim(&self, job_id: &str, model_id: &str) -> Result<ImageJobCancel, AppError> {
         let mut inner = self.lock();
         if !inner.reconciled {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::BackendUnavailable,
                 Some("image storage reconciliation has not completed".into()),
             ));
         }
         if inner.shutdown_requested {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::BackendUnavailable,
                 Some("image job manager is shutting down".into()),
             ));
         }
         if inner.used_job_ids.contains(job_id) {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::GenerationFailed,
                 Some("image job id already in use".into()),
             ));
         }
         if inner.active.is_some() {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::GenerationFailed,
                 Some("an image job is already active".into()),
             ));
@@ -360,19 +360,19 @@ impl ImageJobManager {
     fn ensure_claim_eligible(&self, job_id: &str) -> Result<(), AppError> {
         let inner = self.lock();
         if inner.shutdown_requested {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::BackendUnavailable,
                 Some("image job manager is shutting down".into()),
             ));
         }
         if inner.used_job_ids.contains(job_id) {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::GenerationFailed,
                 Some("image job id already in use".into()),
             ));
         }
         if inner.active.is_some() {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::GenerationFailed,
                 Some("an image job is already active".into()),
             ));
@@ -395,7 +395,7 @@ impl ImageJobManager {
             if inner.used_job_ids.contains(job_id)
                 || matches!(&inner.active, Some(a) if a.job_id == job_id)
             {
-                return Err(AppError::new(
+                return Err(AppError::new_for_image(
                     ErrorCode::GenerationFailed,
                     Some("image job id already in use".into()),
                 ));
@@ -403,13 +403,13 @@ impl ImageJobManager {
         }
         let staging_dir = image_job_staging_dir(&deps.staging_root, job_id)?;
         if std::fs::symlink_metadata(&staging_dir).is_ok() {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::GenerationFailed,
                 Some("image job id already in use".into()),
             ));
         }
         if deps.storage.get_image(job_id, &deps.images_dir)?.is_some() {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::GenerationFailed,
                 Some("image job id already in use".into()),
             ));
@@ -474,7 +474,7 @@ impl ImageJobManager {
     /// reconciled-but-no-runtime shape -- and never probes.
     pub async fn status(&self, probe: &ProbeFn) -> Result<ImageRuntimeStatus, AppError> {
         if !self.lock().reconciled {
-            let error = AppError::new(
+            let error = AppError::new_for_image(
                 ErrorCode::BackendUnavailable,
                 Some("image storage reconciliation has not completed".into()),
             );
@@ -519,13 +519,13 @@ impl ImageJobManager {
         let job_id = match &request.job_id {
             Some(id) => {
                 let parsed = uuid::Uuid::parse_str(id).map_err(|_| {
-                    AppError::new(
+                    AppError::new_for_image(
                         ErrorCode::GenerationFailed,
                         Some("invalid image job id".into()),
                     )
                 })?;
                 if parsed.to_string() != *id {
-                    return Err(AppError::new(
+                    return Err(AppError::new_for_image(
                         ErrorCode::GenerationFailed,
                         Some("invalid image job id".into()),
                     ));
@@ -621,7 +621,7 @@ impl ImageJobManager {
         if self.lock().shutdown_requested {
             remove_staging_dir(&deps.staging_root, &job_id);
             self.release_claim(&job_id);
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::GenerationCancelled,
                 Some("image job manager is shutting down".into()),
             ));
@@ -813,7 +813,7 @@ impl Drop for TerminalGuard {
         logging::error("image.job_aborted", "code=UnknownRuntimeError");
         self.manager.clear_active(&self.job_id);
         (self.sink)(ImageJobIpcEvent::Failed {
-            error: AppError::new(
+            error: AppError::new_for_image(
                 ErrorCode::UnknownRuntimeError,
                 Some("image job ended unexpectedly".into()),
             ),
@@ -955,7 +955,7 @@ pub fn read_image_data_url(
     let entry = storage
         .get_image(id, images_dir)?
         .ok_or_else(|| {
-            AppError::new(
+            AppError::new_for_image(
                 ErrorCode::ModelFileMissing,
                 Some("unknown image id".into()),
             )
@@ -964,50 +964,50 @@ pub fn read_image_data_url(
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(m) => m,
         Err(_) => {
-            return Err(AppError::new(
+            return Err(AppError::new_for_image(
                 ErrorCode::ModelFileMissing,
                 Some("image file is missing".into()),
             ));
         }
     };
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(AppError::new(
+        return Err(AppError::new_for_image(
             ErrorCode::OutputWriteFailed,
             Some("image file is not a regular file".into()),
         ));
     }
     let canon_dir = std::fs::canonicalize(images_dir).map_err(|_| {
-        AppError::new(
+        AppError::new_for_image(
             ErrorCode::OutputWriteFailed,
             Some("images directory unavailable".into()),
         )
     })?;
     let canon_file = std::fs::canonicalize(&path).map_err(|_| {
-        AppError::new(
+        AppError::new_for_image(
             ErrorCode::ModelFileMissing,
             Some("image file is missing".into()),
         )
     })?;
     if canon_file.parent() != Some(canon_dir.as_path()) {
-        return Err(AppError::new(
+        return Err(AppError::new_for_image(
             ErrorCode::OutputWriteFailed,
             Some("image file is outside the images directory".into()),
         ));
     }
     if meta.len() > MAX_IMAGE_READ_BYTES {
-        return Err(AppError::new(
+        return Err(AppError::new_for_image(
             ErrorCode::OutputWriteFailed,
             Some("image file exceeds the read size limit".into()),
         ));
     }
     let bytes = std::fs::read(&path).map_err(|_| {
-        AppError::new(
+        AppError::new_for_image(
             ErrorCode::ModelFileMissing,
             Some("image file is missing".into()),
         )
     })?;
     if bytes.len() as u64 > MAX_IMAGE_READ_BYTES {
-        return Err(AppError::new(
+        return Err(AppError::new_for_image(
             ErrorCode::OutputWriteFailed,
             Some("image file exceeds the read size limit".into()),
         ));
@@ -1269,7 +1269,7 @@ mod tests {
         Arc::new(move || {
             calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
-                Err(AppError::new(code, Some("probe failed".into())))
+                Err(AppError::new_for_image(code, Some("probe failed".into())))
             })
         })
     }
@@ -1312,7 +1312,7 @@ mod tests {
                 (ctx.on_event)(ImageJobEvent::Loading);
                 loop {
                     if ctx.cancel.is_cancelled() {
-                        return Err(AppError::new(ErrorCode::GenerationCancelled, None));
+                        return Err(AppError::new_for_image(ErrorCode::GenerationCancelled, None));
                     }
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
@@ -2253,7 +2253,7 @@ mod tests {
                     std::fs::create_dir_all(parent).unwrap();
                 }
                 std::fs::write(&ctx.request.output_path, b"partial").unwrap();
-                Err(AppError::new(
+                Err(AppError::new_for_image(
                     ErrorCode::ModelLoadFailed,
                     Some("fake load failure".into()),
                 ))
@@ -2508,7 +2508,7 @@ mod tests {
                     });
                     loop {
                         if ctx.cancel.is_cancelled() {
-                            return Err(AppError::new(
+                            return Err(AppError::new_for_image(
                                 ErrorCode::GenerationCancelled,
                                 None,
                             ));
@@ -2712,7 +2712,7 @@ mod tests {
                 let n = runner_calls.fetch_add(1, Ordering::SeqCst);
                 Box::pin(async move {
                     if n == 0 {
-                        return Err(AppError::new(
+                        return Err(AppError::new_for_image(
                             ErrorCode::RuntimeFailedToStart,
                             Some("fake variant failure".into()),
                         ));
@@ -2810,7 +2810,7 @@ mod tests {
                     (ctx.on_event)(ImageJobEvent::Loading);
                     loop {
                         if ctx.cancel.is_cancelled() {
-                            return Err(AppError::new(ErrorCode::GenerationCancelled, None));
+                            return Err(AppError::new_for_image(ErrorCode::GenerationCancelled, None));
                         }
                         tokio::time::sleep(Duration::from_millis(5)).await;
                     }
@@ -2886,7 +2886,7 @@ mod tests {
                     }
                     loop {
                         if ctx.cancel.is_cancelled() {
-                            return Err(AppError::new(ErrorCode::GenerationCancelled, None));
+                            return Err(AppError::new_for_image(ErrorCode::GenerationCancelled, None));
                         }
                         tokio::time::sleep(Duration::from_millis(5)).await;
                     }

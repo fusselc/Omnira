@@ -62,6 +62,25 @@ copy. Baseline set (refined during Phase 2 copy review):
 | `UnauthorizedLocalRequest` | A request was blocked for your security. | Restart Omnira if chat stops working. |
 | `UnknownRuntimeError` | Something unexpected went wrong. | Try again; details are in Advanced Diagnostics. |
 
+The table above is the **chat surface** copy. One taxonomy code carries one
+friendly copy per surface: image-path errors (the Create screen and the image
+subsystem's status/last-error reporting) use the image-surface wording below
+for the codes whose chat copy names chat concepts, and the shared wording
+otherwise. The chat copy above is unchanged (Step 7 Finding F3):
+
+| Code | Image-surface message | Image-surface suggested action |
+|---|---|---|
+| `RuntimeMissing` | The image engine is missing. | Reinstall Omnira. |
+| `RuntimeFailedToStart` | The image engine could not start. | Try again; if it keeps failing, check Advanced Diagnostics. |
+| `ModelFileMissing` | This model's file has moved or been deleted. | Move the file back to its original location, or remove the entry. |
+| `ModelFormatInvalid` | This file does not look like a valid image model. | Choose a .safetensors or .gguf image model file. |
+| `InsufficientMemory` | There is not enough memory to create this image. | Close other apps, unload the chat model if it is running, or try a smaller image size. |
+| `GenerationCancelled` | Image generation stopped. | No image was saved. |
+| `GenerationFailed` | The image could not be created. | Try again; if it keeps failing, check Advanced Diagnostics. |
+
+`InsufficientMemory` on the image surface covers both large-image causes in
+one action: a loaded chat model (unload it) or none (a smaller image size).
+
 ## 4. Screens
 
 **Chat:** conversation list, current thread, composer, model selector,

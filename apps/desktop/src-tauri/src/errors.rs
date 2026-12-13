@@ -46,6 +46,20 @@ impl AppError {
             detail: detail.into(),
         }
     }
+
+    /// Image-surface variant (Phase 7 Create path): same closed taxonomy,
+    /// one code, but copy worded for image generation instead of chat
+    /// (Step 7 Finding F3). Codes without an image-specific wording keep
+    /// the shared copy. Chat-path construction keeps using `new`.
+    pub fn new_for_image(code: ErrorCode, detail: impl Into<Option<String>>) -> Self {
+        let (message, suggested_action) = friendly_copy_image(code);
+        Self {
+            code,
+            message: message.to_string(),
+            suggested_action: suggested_action.to_string(),
+            detail: detail.into(),
+        }
+    }
 }
 
 impl std::fmt::Display for AppError {
@@ -118,6 +132,48 @@ fn friendly_copy(code: ErrorCode) -> (&'static str, &'static str) {
     }
 }
 
+/// Image-surface copy (docs/design-principles.md section 3): codes whose
+/// shared wording names chat concepts (the chat engine, GGUF chat files,
+/// sending a message, a smaller model) get image wording here. A shared
+/// reword was rejected for these codes: the chat copy is correct as-is
+/// and must not change, the runtime-path setting exists only for chat,
+/// and the file-format/action nouns genuinely differ per surface.
+/// `InsufficientMemory` covers both large-image causes in one action:
+/// a loaded chat model (unload it) or none (smaller image size).
+fn friendly_copy_image(code: ErrorCode) -> (&'static str, &'static str) {
+    match code {
+        ErrorCode::RuntimeMissing => (
+            "The image engine is missing.",
+            "Reinstall Omnira.",
+        ),
+        ErrorCode::RuntimeFailedToStart => (
+            "The image engine could not start.",
+            "Try again; if it keeps failing, check Advanced Diagnostics.",
+        ),
+        ErrorCode::ModelFileMissing => (
+            "This model's file has moved or been deleted.",
+            "Move the file back to its original location, or remove the entry.",
+        ),
+        ErrorCode::ModelFormatInvalid => (
+            "This file does not look like a valid image model.",
+            "Choose a .safetensors or .gguf image model file.",
+        ),
+        ErrorCode::InsufficientMemory => (
+            "There is not enough memory to create this image.",
+            "Close other apps, unload the chat model if it is running, or try a smaller image size.",
+        ),
+        ErrorCode::GenerationCancelled => (
+            "Image generation stopped.",
+            "No image was saved.",
+        ),
+        ErrorCode::GenerationFailed => (
+            "The image could not be created.",
+            "Try again; if it keeps failing, check Advanced Diagnostics.",
+        ),
+        other => friendly_copy(other),
+    }
+}
+
 impl From<rusqlite::Error> for AppError {
     fn from(e: rusqlite::Error) -> Self {
         AppError::new(ErrorCode::BackendUnavailable, Some(format!("sqlite: {e}")))
@@ -145,5 +201,64 @@ mod tests {
         assert_eq!(output.code, ErrorCode::OutputWriteFailed);
         assert!(!output.message.is_empty());
         assert!(!output.suggested_action.is_empty());
+    }
+
+    /// Step 7 Finding F3: image-path errors must never carry chat copy.
+    /// The code stays the shared taxonomy code; only the friendly
+    /// wording is surface-aware.
+    #[test]
+    fn image_surface_copy_avoids_chat_language() {
+        for code in [
+            ErrorCode::RuntimeMissing,
+            ErrorCode::RuntimeFailedToStart,
+            ErrorCode::ModelFileMissing,
+            ErrorCode::ModelFormatInvalid,
+            ErrorCode::InsufficientMemory,
+            ErrorCode::GenerationFailed,
+            ErrorCode::GenerationCancelled,
+        ] {
+            let error = AppError::new_for_image(code, None);
+            assert_eq!(error.code, code);
+            let copy = format!("{} {}", error.message, error.suggested_action);
+            assert!(!copy.contains("chat engine"), "{code:?} leaked chat copy: {copy}");
+            assert!(!copy.contains("valid GGUF"), "{code:?} leaked chat copy: {copy}");
+            assert!(!copy.contains("sending your message"), "{code:?} leaked chat copy: {copy}");
+            assert!(!copy.contains("partial response"), "{code:?} leaked chat copy: {copy}");
+        }
+
+        let memory = AppError::new_for_image(ErrorCode::InsufficientMemory, None);
+        // Both large-image causes get a useful action: a loaded chat
+        // model can be unloaded; with none loaded, a smaller image helps.
+        assert!(memory.suggested_action.contains("unload the chat model"));
+        assert!(memory.suggested_action.contains("smaller image size"));
+
+        let format = AppError::new_for_image(ErrorCode::ModelFormatInvalid, None);
+        assert!(format.message.contains("image model"));
+        assert!(format.suggested_action.contains(".safetensors"));
+    }
+
+    /// The chat surface keeps its existing copy byte-for-byte.
+    #[test]
+    fn chat_surface_copy_is_unchanged() {
+        let missing = AppError::new(ErrorCode::RuntimeMissing, None);
+        assert_eq!(missing.message, "Omnira's chat engine is missing.");
+
+        let failed = AppError::new(ErrorCode::RuntimeFailedToStart, None);
+        assert_eq!(failed.message, "The chat engine could not start.");
+
+        let format = AppError::new(ErrorCode::ModelFormatInvalid, None);
+        assert_eq!(format.message, "This file does not look like a valid GGUF model.");
+
+        let memory = AppError::new(ErrorCode::InsufficientMemory, None);
+        assert_eq!(
+            memory.suggested_action,
+            "Close other apps or try a smaller model."
+        );
+
+        let generation = AppError::new(ErrorCode::GenerationFailed, None);
+        assert_eq!(
+            generation.suggested_action,
+            "Try sending your message again."
+        );
     }
 }
