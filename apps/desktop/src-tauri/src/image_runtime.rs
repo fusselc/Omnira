@@ -655,6 +655,12 @@ pub fn classify_stderr(stderr_text: &str) -> FailureClassification {
     let out_of_memory = [
         "out of memory",
         "outofmemory",
+        // Verified on the pinned build during a 2048x2048 SDXL decode:
+        // `Failed ggml_vk_create_buffer (No suitable memory type found:
+        // ErrorOutOfDeviceMemory)`. The underscored form is the same
+        // VkResult name as spelled in Vulkan headers/logs.
+        "outofdevicememory",
+        "out_of_device_memory",
         "cudamalloc failed",
         "vkallocatememory",
         "failed to allocate",
@@ -752,7 +758,20 @@ fn classification_to_error(
     let code = match classification {
         FailureClassification::MissingRuntime => ErrorCode::RuntimeMissing,
         FailureClassification::ModelLoadFailed => ErrorCode::ModelLoadFailed,
+        // Memory exhaustion is memory exhaustion in every phase: a
+        // decode-phase allocation failure (Step 7 Item 18) must not fall
+        // through to a backend-init or generic code just because sampling
+        // already finished.
         FailureClassification::OutOfMemory => ErrorCode::InsufficientMemory,
+        // Backend-init is by definition pre-sampling. The generic
+        // vulkan+error/failed compound can also match late decode-phase
+        // failures (the healthy init lines share the 4 KiB tail), so a
+        // post-sampling match is a generation failure, never a start
+        // failure — and never a fallback candidate (`fallback` above
+        // already requires `!sampling_started`).
+        FailureClassification::BackendInitFailed if sampling_started => {
+            ErrorCode::GenerationFailed
+        }
         FailureClassification::BackendInitFailed => ErrorCode::RuntimeFailedToStart,
         FailureClassification::OutputWriteFailed => ErrorCode::OutputWriteFailed,
         FailureClassification::Unknown if sampling_started => ErrorCode::GenerationFailed,
@@ -1931,6 +1950,163 @@ mod tests {
             classify_stderr(text),
             FailureClassification::BackendInitFailed
         );
+    }
+
+    // -- Decode-phase OOM (Step 7 Item 18 / F5) -----------------------------
+    //
+    // Verbatim line from the pinned Vulkan build during a 2048x2048 SDXL
+    // VAE decode on the Step 7 host (captured twice; the run completed via
+    // the staging fallback, and the fatal Item 18 tail was never captured,
+    // so only this verified substring is asserted). It contains no prompt
+    // text and no path.
+
+    const DECODE_OOM_LINE: &str = "[W] ggml: ggml_vulkan: Failed ggml_vk_create_buffer \
+        (No suitable memory type found: ErrorOutOfDeviceMemory)";
+
+    #[test]
+    fn classify_decode_phase_out_of_device_memory() {
+        // The verified line also matches the generic vulkan+failed
+        // backend compound; memory exhaustion is checked first and wins.
+        assert_eq!(
+            classify_stderr(DECODE_OOM_LINE),
+            FailureClassification::OutOfMemory
+        );
+        // The canonical VkResult spelling of the same failure.
+        assert_eq!(
+            classify_stderr("ggml_vulkan: VkResult VK_ERROR_OUT_OF_DEVICE_MEMORY"),
+            FailureClassification::OutOfMemory
+        );
+        // The verified marker substrings carry no prompt or path text.
+        for marker in ["ErrorOutOfDeviceMemory", "ggml_vk_create_buffer"] {
+            assert!(DECODE_OOM_LINE.contains(marker));
+            assert!(!marker.contains('\\'), "marker must not contain a path separator");
+            assert!(!marker.contains(SECRET_PROMPT));
+            assert!(!marker.contains(SECRET_NEGATIVE));
+        }
+    }
+
+    // A failed exit status without spawning a real worker.
+    #[cfg(windows)]
+    fn failed_status() -> std::process::ExitStatus {
+        use std::os::windows::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(1)
+    }
+
+    #[cfg(unix)]
+    fn failed_status() -> std::process::ExitStatus {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(1)
+    }
+
+    #[test]
+    fn classification_mapping_is_phase_aware() {
+        let status = failed_status();
+
+        // Decode-phase memory exhaustion: InsufficientMemory, no fallback
+        // (a CPU re-run of a 2048 SDXL job would take extremely long).
+        for sampling_started in [false, true] {
+            let (error, fallback) = classification_to_error(
+                FailureClassification::OutOfMemory,
+                Vulkan,
+                &status,
+                sampling_started,
+            );
+            assert_eq!(error.code, ErrorCode::InsufficientMemory);
+            assert!(!fallback, "OOM must never fall back (sampling={sampling_started})");
+        }
+
+        // Pre-sampling backend-init on Vulkan: start failure, CPU fallback.
+        let (error, fallback) = classification_to_error(
+            FailureClassification::BackendInitFailed,
+            Vulkan,
+            &status,
+            false,
+        );
+        assert_eq!(error.code, ErrorCode::RuntimeFailedToStart);
+        assert!(fallback);
+
+        // The same backend markers after sampling began (decode): a
+        // generation failure, never a start failure, never a fallback.
+        let (error, fallback) = classification_to_error(
+            FailureClassification::BackendInitFailed,
+            Vulkan,
+            &status,
+            true,
+        );
+        assert_eq!(error.code, ErrorCode::GenerationFailed);
+        assert!(!fallback);
+
+        // Backend-init on CPU pre-sampling: start failure, nothing to fall
+        // back to.
+        let (error, fallback) = classification_to_error(
+            FailureClassification::BackendInitFailed,
+            Cpu,
+            &status,
+            false,
+        );
+        assert_eq!(error.code, ErrorCode::RuntimeFailedToStart);
+        assert!(!fallback);
+
+        // Unknown stays phase-split as before.
+        let (error, _) = classification_to_error(
+            FailureClassification::Unknown,
+            Vulkan,
+            &status,
+            true,
+        );
+        assert_eq!(error.code, ErrorCode::GenerationFailed);
+        let (error, _) = classification_to_error(
+            FailureClassification::Unknown,
+            Vulkan,
+            &status,
+            false,
+        );
+        assert_eq!(error.code, ErrorCode::UnknownRuntimeError);
+    }
+
+    #[test]
+    fn classification_detail_never_echoes_stderr() {
+        // The prompt-free detail is a fixed template (variant, status,
+        // classification name, phase flag) — never raw worker text.
+        let (error, _) = classification_to_error(
+            classify_stderr(DECODE_OOM_LINE),
+            Vulkan,
+            &failed_status(),
+            true,
+        );
+        assert_eq!(error.code, ErrorCode::InsufficientMemory);
+        let detail = error.detail.expect("detail present");
+        assert!(detail.contains("classification=OutOfMemory"));
+        assert!(!detail.contains(SECRET_PROMPT));
+        assert!(!detail.contains("ggml_vk_create_buffer"));
+        assert!(!detail.contains("No suitable memory type"));
+    }
+
+    #[tokio::test]
+    async fn decode_oom_failure_never_retries_on_cpu() {
+        // Fake-harness version of Item 18: the Vulkan attempt fails in
+        // decode with the verified OOM marker, sampling already started.
+        // The CPU variant must not be attempted.
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let outcome: Result<ImageRuntimeVariant, AppError> =
+            run_attempts(vec![Vulkan, Cpu], |variant| {
+                let recorded = recorded.clone();
+                async move {
+                    recorded.lock().unwrap().push(variant);
+                    let classification = classify_stderr(DECODE_OOM_LINE);
+                    let (error, fallback) = classification_to_error(
+                        classification,
+                        variant,
+                        &failed_status(),
+                        true,
+                    );
+                    VariantAttempt::Failed { error, fallback }
+                }
+            })
+            .await;
+        assert_eq!(outcome.unwrap_err().code, ErrorCode::InsufficientMemory);
+        assert_eq!(*calls.lock().unwrap(), vec![Vulkan]);
     }
 
     // -- Validation ---------------------------------------------------------
