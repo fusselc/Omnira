@@ -43,8 +43,8 @@ use crate::image_storage::{
 use crate::logging;
 use crate::storage::{new_id, Storage};
 use crate::types::{
-    ImageGenerateIpcRequest, ImageJobIpcEvent, ImageModelStatus, ImageRuntimeStatus,
-    ImageRuntimeVariant,
+    ImageArchitecture, ImageGenerateIpcRequest, ImageJobIpcEvent, ImageModelEntry,
+    ImageModelStatus, ImageRuntimeStatus, ImageRuntimeVariant,
 };
 
 /// Ceiling for `image_read`, checked from file metadata *before* any bytes
@@ -61,6 +61,117 @@ pub const MAX_IMAGE_READ_BYTES: u64 = 32 << 20;
 /// ignores its cancel token is aborted at this bound, and the Job
 /// Object remains the backstop for the worker process itself).
 pub const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Step 6 per-architecture dimension rule (docs/image-provider.md
+/// section 4): widths/heights are multiples of 64, bounded by the
+/// general supervisor range below. The contract documents no narrower
+/// numeric min/max per architecture -- only the multiples-of-64 rule and
+/// the per-architecture defaults (`architecture_dimension_bounds`) -- so
+/// the general range is retained for every v1 architecture rather than
+/// inventing tighter limits.
+pub const ARCHITECTURE_DIMENSION_MULTIPLE: u32 = 64;
+
+/// Dimension bounds for one v1 architecture (Step 6, section 4). The
+/// min/max are the supervisor's general range for every architecture;
+/// only the default differs (512 for SD 1.x/2.x, 1024 for SDXL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArchitectureDimensionBounds {
+    pub min_dimension: u32,
+    pub max_dimension: u32,
+    pub dimension_multiple: u32,
+    pub default_dimension: u32,
+}
+
+pub fn architecture_dimension_bounds(
+    architecture: ImageArchitecture,
+) -> ArchitectureDimensionBounds {
+    match architecture {
+        ImageArchitecture::Sd1 => ArchitectureDimensionBounds {
+            min_dimension: crate::image_runtime::MIN_DIMENSION,
+            max_dimension: crate::image_runtime::MAX_DIMENSION,
+            dimension_multiple: ARCHITECTURE_DIMENSION_MULTIPLE,
+            default_dimension: 512,
+        },
+        ImageArchitecture::Sd2 => ArchitectureDimensionBounds {
+            min_dimension: crate::image_runtime::MIN_DIMENSION,
+            max_dimension: crate::image_runtime::MAX_DIMENSION,
+            dimension_multiple: ARCHITECTURE_DIMENSION_MULTIPLE,
+            default_dimension: 512,
+        },
+        ImageArchitecture::Sdxl => ArchitectureDimensionBounds {
+            min_dimension: crate::image_runtime::MIN_DIMENSION,
+            max_dimension: crate::image_runtime::MAX_DIMENSION,
+            dimension_multiple: ARCHITECTURE_DIMENSION_MULTIPLE,
+            default_dimension: 1024,
+        },
+    }
+}
+
+/// Reject a width/height outside the Step 6 per-architecture bounds.
+/// Pure and prompt-free (the detail names only the field, value, and
+/// architecture), so it can run before the slot claim, staging creation,
+/// any spawn, and any event emission.
+pub fn validate_dimensions_for_architecture(
+    architecture: ImageArchitecture,
+    width: u32,
+    height: u32,
+) -> Result<(), AppError> {
+    let bounds = architecture_dimension_bounds(architecture);
+    for (name, value) in [("width", width), ("height", height)] {
+        if value < bounds.min_dimension || value > bounds.max_dimension {
+            return Err(AppError::new(
+                ErrorCode::GenerationFailed,
+                Some(format!(
+                    "invalid generate request: {name}={value} outside {}..={} for architecture {}",
+                    bounds.min_dimension,
+                    bounds.max_dimension,
+                    architecture.as_db_str()
+                )),
+            ));
+        }
+        if value % bounds.dimension_multiple != 0 {
+            return Err(AppError::new(
+                ErrorCode::GenerationFailed,
+                Some(format!(
+                    "invalid generate request: {name}={value} is not a multiple of {} for architecture {}",
+                    bounds.dimension_multiple,
+                    architecture.as_db_str()
+                )),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Resolve a registry model for generation, mapping its read-time sniff
+/// status onto the section 5 codes. Shared by the pre-claim peek and the
+/// under-claim preparation in `start` so both enforce identical rules.
+fn resolve_usable_image_model(
+    storage: &Storage,
+    model_id: &str,
+) -> Result<ImageModelEntry, AppError> {
+    let model = storage.get_image_model(model_id)?.ok_or_else(|| {
+        AppError::new(
+            ErrorCode::ModelFileMissing,
+            Some("unknown image model id".into()),
+        )
+    })?;
+    match model.status {
+        ImageModelStatus::Ok => Ok(model),
+        ImageModelStatus::Missing => Err(AppError::new(
+            ErrorCode::ModelFileMissing,
+            Some("image model file is missing".into()),
+        )),
+        ImageModelStatus::Invalid => Err(AppError::new(
+            ErrorCode::ModelFormatInvalid,
+            Some("image model file is invalid".into()),
+        )),
+        ImageModelStatus::Unsupported => Err(AppError::new(
+            ErrorCode::ImageModelUnsupported,
+            Some("image model architecture is unsupported".into()),
+        )),
+    }
+}
 
 /// Sink for IPC job events (the Tauri `app.emit` in production, a capture
 /// vector in tests).
@@ -239,6 +350,36 @@ impl ImageJobManager {
         Ok(cancel)
     }
 
+    /// Read-only mirror of `claim`'s shutdown/used/active checks (same
+    /// messages, same order after the reconciled check). Lets `start`
+    /// run the variant probe, model resolution, and Step 6 bounds
+    /// validation *before* taking the slot, preserving the established
+    /// rejection precedence (active/shutdown, then probe, then model)
+    /// while guaranteeing a bounds rejection never claims, stages, spawns,
+    /// or emits. `claim` re-checks under the lock, closing the race.
+    fn ensure_claim_eligible(&self, job_id: &str) -> Result<(), AppError> {
+        let inner = self.lock();
+        if inner.shutdown_requested {
+            return Err(AppError::new(
+                ErrorCode::BackendUnavailable,
+                Some("image job manager is shutting down".into()),
+            ));
+        }
+        if inner.used_job_ids.contains(job_id) {
+            return Err(AppError::new(
+                ErrorCode::GenerationFailed,
+                Some("image job id already in use".into()),
+            ));
+        }
+        if inner.active.is_some() {
+            return Err(AppError::new(
+                ErrorCode::GenerationFailed,
+                Some("an image job is already active".into()),
+            ));
+        }
+        Ok(())
+    }
+
     /// Cross-namespace collision gate, run before the slot claim: the id
     /// must not name a job already used this session (active or finished),
     /// a staging entry already on disk under `images\.staging\<job_id>`,
@@ -365,8 +506,10 @@ impl ImageJobManager {
 
     /// Validate, spawn, and return the job id immediately. Rejections
     /// (active job, runtime unavailable, unknown/missing/unsupported
-    /// model, invalid request) return a typed error, spawn nothing, and
-    /// emit no events; the active slot is released on every such path.
+    /// model, invalid request, Step 6 per-architecture dimension bounds)
+    /// return a typed error, spawn nothing, and emit no events; the
+    /// active slot is released on every such path, and bounds validation
+    /// runs before the slot is ever claimed.
     pub async fn start(
         &self,
         deps: JobDeps,
@@ -397,6 +540,25 @@ impl ImageJobManager {
         // staging creation, and before the sink factory exists.
         self.ensure_job_id_available(&deps, &job_id)?;
 
+        // Step 6 pre-claim validation: claim eligibility (shutdown/
+        // used/active, mirrored read-only), then model resolution, then
+        // the per-architecture dimension bounds. A rejection here has
+        // not claimed the slot, created staging, spawned anything, or
+        // emitted any event. The peek is purely synchronous reads, so
+        // the window where a concurrent shutdown cannot yet see this
+        // start is bounded by one DB read -- and `claim` re-checks the
+        // shutdown flag, so no spawn can slip into a tearing-down app.
+        // The runtime probe gate stays under the claim below (Step 5
+        // shutdown semantics unchanged); two concurrent starts may both
+        // pass this peek, after which the real claim admits exactly one.
+        self.ensure_claim_eligible(&job_id)?;
+        let peek_model = resolve_usable_image_model(&deps.storage, &request.model_id)?;
+        validate_dimensions_for_architecture(
+            peek_model.architecture,
+            request.width,
+            request.height,
+        )?;
+
         let cancel = self.claim(&job_id, &request.model_id)?;
 
         // Everything up to the spawn runs under the claim; any rejection
@@ -406,36 +568,15 @@ impl ImageJobManager {
             // with the probe's RuntimeMissing/RuntimeFailedToStart.
             self.ensure_variant(&deps.probe).await?;
 
-            let model = deps
-                .storage
-                .get_image_model(&request.model_id)?
-                .ok_or_else(|| {
-                    AppError::new(
-                        ErrorCode::ModelFileMissing,
-                        Some("unknown image model id".into()),
-                    )
-                })?;
-            match model.status {
-                ImageModelStatus::Ok => {}
-                ImageModelStatus::Missing => {
-                    return Err(AppError::new(
-                        ErrorCode::ModelFileMissing,
-                        Some("image model file is missing".into()),
-                    ));
-                }
-                ImageModelStatus::Invalid => {
-                    return Err(AppError::new(
-                        ErrorCode::ModelFormatInvalid,
-                        Some("image model file is invalid".into()),
-                    ));
-                }
-                ImageModelStatus::Unsupported => {
-                    return Err(AppError::new(
-                        ErrorCode::ImageModelUnsupported,
-                        Some("image model architecture is unsupported".into()),
-                    ));
-                }
-            }
+            // Re-resolve under the claim (the peek was read-only) beside
+            // the per-architecture bounds re-check, so the values used at
+            // spawn time are the ones that were validated.
+            let model = resolve_usable_image_model(&deps.storage, &request.model_id)?;
+            validate_dimensions_for_architecture(
+                model.architecture,
+                request.width,
+                request.height,
+            )?;
 
             let staging_dir = image_job_staging_dir(&deps.staging_root, &job_id)?;
             let supervisor_request = SupervisorRequest {
@@ -971,6 +1112,47 @@ mod tests {
         ]
     }
 
+    fn sd2_tensors() -> Vec<(&'static str, Vec<u64>)> {
+        vec![
+            (
+                "model.diffusion_model.input_blocks.0.0.weight",
+                vec![320, 4, 3, 3],
+            ),
+            (
+                "model.diffusion_model.input_blocks.1.1.transformer_blocks.0.attn2.to_k.weight",
+                vec![320, 1024],
+            ),
+            (
+                "model.diffusion_model.input_blocks.1.1.transformer_blocks.0.attn2.to_v.weight",
+                vec![320, 1024],
+            ),
+            (
+                "cond_stage_model.transformer.text_model.embeddings.position_embedding.weight",
+                vec![77, 1024],
+            ),
+            (
+                "first_stage_model.decoder.conv_out.weight",
+                vec![3, 128, 3, 3],
+            ),
+        ]
+    }
+
+    fn sdxl_tensors() -> Vec<(&'static str, Vec<u64>)> {
+        vec![
+            ("model.diffusion_model.input_blocks.0.0.weight", vec![320, 4, 3, 3]),
+            ("model.diffusion_model.label_emb.0.0.weight", vec![1280, 2816]),
+            (
+                "model.diffusion_model.input_blocks.4.1.transformer_blocks.0.attn2.to_k.weight",
+                vec![640, 2048],
+            ),
+            (
+                "conditioner.embedders.1.model.token_embedding.weight",
+                vec![49408, 1280],
+            ),
+            ("first_stage_model.decoder.conv_out.weight", vec![3, 128, 3, 3]),
+        ]
+    }
+
     fn flux_tensors() -> Vec<(&'static str, Vec<u64>)> {
         vec![
             (
@@ -1039,6 +1221,16 @@ mod tests {
             model_id: entry.id,
             model_path,
         }
+    }
+
+    fn add_model_with_tensors(
+        fx: &Fixture,
+        name: &str,
+        tensors: &[(&str, Vec<u64>)],
+    ) -> ImageModelEntry {
+        let path = fx.root.join(name);
+        std::fs::write(&path, safetensors_bytes(tensors)).unwrap();
+        fx.storage.add_image_model(path.to_str().unwrap()).unwrap()
     }
 
     fn ipc_request(model_id: &str) -> ImageGenerateIpcRequest {
@@ -1434,6 +1626,147 @@ mod tests {
         let staging_children = std::fs::read_dir(&fx.staging_root).unwrap().count();
         assert_eq!(staging_children, 0, "no staging dir may be created");
         assert!(!manager.is_active());
+        cleanup(&fx.root);
+    }
+
+    // -- Step 6 per-architecture dimension bounds -------------------------
+
+    #[test]
+    fn architecture_bounds_table_matches_documented_sizes() {
+        // Documented (section 4): multiples of 64; defaults 512 (SD 1.x/
+        // 2.x) and 1024 (SDXL). No narrower per-architecture numeric
+        // range is documented, so min/max stay the general 64..=2048.
+        for (arch, default) in [
+            (ImageArchitecture::Sd1, 512),
+            (ImageArchitecture::Sd2, 512),
+            (ImageArchitecture::Sdxl, 1024),
+        ] {
+            let bounds = architecture_dimension_bounds(arch);
+            assert_eq!(bounds.min_dimension, 64, "{arch:?}");
+            assert_eq!(bounds.max_dimension, 2048, "{arch:?}");
+            assert_eq!(bounds.dimension_multiple, 64, "{arch:?}");
+            assert_eq!(bounds.default_dimension, default, "{arch:?}");
+        }
+    }
+
+    #[test]
+    fn architecture_dimension_validation_boundaries_per_arch() {
+        for arch in [
+            ImageArchitecture::Sd1,
+            ImageArchitecture::Sd2,
+            ImageArchitecture::Sdxl,
+        ] {
+            let bounds = architecture_dimension_bounds(arch);
+            // Boundary accepts: min, max, and the documented default.
+            for ok in [64, bounds.default_dimension, 2048] {
+                assert!(
+                    validate_dimensions_for_architecture(arch, ok, ok).is_ok(),
+                    "{arch:?} {ok} must be accepted"
+                );
+            }
+            // Boundary rejects: below min, above max (multiple of 64),
+            // non-multiples of 64 (incl. 72, which the supervisor's
+            // multiples-of-8 floor alone would accept), and zero -- on
+            // each axis, with the field named and no prompt text.
+            for (w, h, field) in [
+                (0, 512, "width"),
+                (512, 0, "height"),
+                (63, 512, "width"),
+                (512, 63, "height"),
+                (72, 512, "width"),
+                (512, 72, "height"),
+                (2112, 512, "width"),
+                (512, 2112, "height"),
+            ] {
+                let err = validate_dimensions_for_architecture(arch, w, h).unwrap_err();
+                assert_eq!(err.code, ErrorCode::GenerationFailed, "{arch:?} {w}x{h}");
+                let detail = err.detail.clone().unwrap_or_default();
+                assert!(detail.contains(field), "{arch:?} detail names {field}: {detail}");
+                assert!(
+                    detail.contains(arch.as_db_str()),
+                    "{arch:?} detail names architecture: {detail}"
+                );
+                assert!(!format!("{err}").contains(SECRET_PROMPT));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn per_architecture_bounds_reject_before_claim_staging_spawn_and_events() {
+        // SD1: width 72 passes the supervisor floor (multiple of 8) but
+        // violates the Step 6 multiples-of-64 rule.
+        let fx = fixture("arch-bounds-sd1");
+        let manager = ImageJobManager::new(true);
+        let runner_calls = Arc::new(AtomicUsize::new(0));
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let mut req = ipc_request(&fx.model_id);
+        req.width = 72;
+        let err = manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_success(runner_calls.clone()),
+                ),
+                req,
+                sink_factory(events.clone()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::GenerationFailed);
+        assert!(err.detail.clone().unwrap_or_default().contains("width"));
+        assert!(!format!("{err}").contains(SECRET_PROMPT));
+        assert_eq!(runner_calls.load(Ordering::SeqCst), 0, "nothing spawned");
+        assert!(events.lock().unwrap().is_empty(), "no events emitted");
+        assert_eq!(
+            std::fs::read_dir(&fx.staging_root).unwrap().count(),
+            0,
+            "no staging dir may be created"
+        );
+        assert!(!manager.is_active(), "slot never claimed (or released)");
+
+        // SDXL: height 1000 is not a multiple of 64.
+        let sdxl = add_model_with_tensors(&fx, "sdxl.safetensors", &sdxl_tensors());
+        assert_eq!(sdxl.architecture, ImageArchitecture::Sdxl);
+        let mut req = ipc_request(&sdxl.id);
+        req.width = 1024;
+        req.height = 1000;
+        let err = manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_success(runner_calls.clone()),
+                ),
+                req,
+                sink_factory(events.clone()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::GenerationFailed);
+        assert!(err.detail.clone().unwrap_or_default().contains("height"));
+        assert_eq!(runner_calls.load(Ordering::SeqCst), 0);
+        assert!(events.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(&fx.staging_root).unwrap().count(), 0);
+        assert!(!manager.is_active());
+
+        // SD2 at its documented default completes end to end.
+        let sd2 = add_model_with_tensors(&fx, "sd2.safetensors", &sd2_tensors());
+        assert_eq!(sd2.architecture, ImageArchitecture::Sd2);
+        manager
+            .start(
+                deps(
+                    &fx,
+                    probe_ok(Arc::new(AtomicUsize::new(0)), Cpu),
+                    runner_success(runner_calls.clone()),
+                ),
+                ipc_request(&sd2.id),
+                sink_factory(events.clone()),
+            )
+            .await
+            .unwrap();
+        let done = wait_terminal(&events).await;
+        assert_eq!(terminal_count(&done), 1);
         cleanup(&fx.root);
     }
 

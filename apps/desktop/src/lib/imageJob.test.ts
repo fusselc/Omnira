@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ImageGenerateRequest, ImageJobEvent } from "./ipc";
 import {
   initialImageJobState,
+  isImageJobActive,
   reduceImageJobEvent,
   type ImageJobUiState,
 } from "./imageJob";
@@ -60,6 +61,48 @@ describe("reduceImageJobEvent", () => {
     expect(state).toMatchObject({ status: "running", step: 20, total: 20 });
     state = reduceImageJobEvent(state, { kind: "completed", image_id: "img-1" });
     expect(state).toMatchObject({ status: "completed", imageId: "img-1" });
+  });
+
+  it("derives Finishing only after the final progress step, until the terminal", () => {
+    let state: ImageJobUiState = initialImageJobState();
+    expect(state.finishing).toBe(false);
+    state = reduceImageJobEvent(state, { kind: "queued" });
+    expect(state.finishing).toBe(false);
+    state = reduceImageJobEvent(state, { kind: "loading" });
+    expect(state.finishing).toBe(false);
+    state = reduceImageJobEvent(state, { kind: "progress", step: 1, total: 2 });
+    expect(state).toMatchObject({ status: "running", finishing: false });
+    expect(isImageJobActive(state.status)).toBe(true);
+    // Final step reached but no terminal yet: still running, finishing.
+    state = reduceImageJobEvent(state, { kind: "progress", step: 2, total: 2 });
+    expect(state).toMatchObject({ status: "running", step: 2, total: 2, finishing: true });
+    expect(isImageJobActive(state.status)).toBe(true);
+    state = reduceImageJobEvent(state, { kind: "completed", image_id: "img-9" });
+    expect(state).toMatchObject({ status: "completed", finishing: false });
+    expect(isImageJobActive(state.status)).toBe(false);
+
+    // Zero-total progress never counts as finishing.
+    const zero = reduceImageJobEvent(initialImageJobState(), {
+      kind: "progress",
+      step: 0,
+      total: 0,
+    });
+    expect(zero.finishing).toBe(false);
+
+    // Cancelled/failed also clear a finishing window.
+    let finishing: ImageJobUiState = initialImageJobState();
+    finishing = reduceImageJobEvent(finishing, {
+      kind: "progress",
+      step: 5,
+      total: 5,
+    });
+    expect(finishing.finishing).toBe(true);
+    expect(
+      reduceImageJobEvent(finishing, { kind: "cancelled" }).finishing,
+    ).toBe(false);
+    expect(
+      reduceImageJobEvent(finishing, { kind: "failed", error: ERROR }).finishing,
+    ).toBe(false);
   });
 
   it("handles cancelled and failed terminals", () => {
@@ -259,6 +302,69 @@ describe("mock image backend", () => {
       code: "GenerationFailed",
       detail: "image job id already in use",
     });
+  });
+
+  it("enforces Step 6 per-architecture bounds before starting any job", async () => {
+    const sd1 = (await mockInvoke("add_image_model", {
+      path: "C:\\models\\bounds-sd15.safetensors",
+    })) as { id: string; architecture: string };
+    expect(sd1.architecture).toBe("sd1");
+
+    // 72 passes the supervisor multiples-of-8 floor but not Step 6's 64.
+    await expect(
+      mockInvoke("image_generate", {
+        request: { ...requestFor(sd1.id), width: 72 },
+      }),
+    ).rejects.toMatchObject({
+      code: "GenerationFailed",
+      detail: expect.stringContaining("width"),
+    });
+
+    // The rejected request started nothing: a valid generate succeeds.
+    const jobId = crypto.randomUUID();
+    const events: ImageJobEvent[] = [];
+    const unsubscribe = subscribeMockImageJob(jobId, (e) => events.push(e));
+    await mockInvoke("image_generate", { request: requestFor(sd1.id, jobId) });
+    await waitForTerminal(events);
+    unsubscribe();
+    expect(events[events.length - 1].kind).toBe("completed");
+
+    // SDXL mock model (filename-inferred): 1000 is not a multiple of 64.
+    const sdxl = (await mockInvoke("add_image_model", {
+      path: "C:\\models\\sd_xl_base_1.0.safetensors",
+    })) as { id: string; architecture: string };
+    expect(sdxl.architecture).toBe("sdxl");
+    await expect(
+      mockInvoke("image_generate", {
+        request: { ...requestFor(sdxl.id), width: 1024, height: 1000 },
+      }),
+    ).rejects.toMatchObject({
+      code: "GenerationFailed",
+      detail: expect.stringContaining("height"),
+    });
+  });
+
+  it("mock job passes through the Finishing window (final progress before completed)", async () => {
+    const model = (await mockInvoke("add_image_model", {
+      path: "C:\\models\\finishing.safetensors",
+    })) as { id: string };
+    const jobId = crypto.randomUUID();
+    const states: ImageJobUiState[] = [];
+    let state = initialImageJobState();
+    const unsubscribe = subscribeMockImageJob(jobId, (e) => {
+      state = reduceImageJobEvent(state, e);
+      states.push({ ...state });
+    });
+    await mockInvoke("image_generate", { request: requestFor(model.id, jobId) });
+    await vi.waitFor(
+      () => {
+        if (state.status !== "completed") throw new Error("not completed yet");
+      },
+      { timeout: 2000, interval: 5 },
+    );
+    unsubscribe();
+    expect(states.some((s) => s.status === "running" && s.finishing)).toBe(true);
+    expect(state.finishing).toBe(false);
   });
 
   it("remove_image_model cancels the active job using it and keeps images", async () => {

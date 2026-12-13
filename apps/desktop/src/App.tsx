@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ComponentType } from "react";
 import { Sidebar } from "./components/Sidebar";
 import { FirstRun } from "./components/FirstRun";
 import { Chat } from "./pages/Chat";
@@ -7,6 +7,7 @@ import { Settings } from "./pages/Settings";
 import { Diagnostics } from "./pages/Diagnostics";
 import { ipc, type RuntimeStatus, type Settings as SettingsType } from "./lib/ipc";
 import { isScreenMounted, type Screen } from "./lib/screens";
+import { createRouteEnabled, isCreateRouteHash } from "./lib/createRoute";
 import { applyTheme } from "./lib/theme";
 
 import { BrandMark } from "./components/BrandMark";
@@ -26,6 +27,12 @@ const stoppedStatus: RuntimeStatus = {
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("chat");
+  // Hidden dev-only Create route (Step 6): hash-selected, no navigation
+  // entry. The screen module is loaded by dynamic import under the
+  // compile-time DEV gate below, so production builds tree-shake it out.
+  const [createRouteActive, setCreateRouteActive] = useState(false);
+  const [CreateScreen, setCreateScreen] =
+    useState<ComponentType | null>(null);
   const [settings, setSettings] = useState<SettingsType | null>(null);
   const [runtime, setRuntime] = useState<RuntimeStatus>(stoppedStatus);
 
@@ -36,6 +43,26 @@ export default function App() {
       setRuntime(stoppedStatus);
     }
   }, []);
+
+  useEffect(() => {
+    if (!createRouteEnabled) return;
+    const syncRoute = () =>
+      setCreateRouteActive(isCreateRouteHash(window.location.hash));
+    syncRoute();
+    window.addEventListener("hashchange", syncRoute);
+    return () => window.removeEventListener("hashchange", syncRoute);
+  }, []);
+
+  useEffect(() => {
+    if (!createRouteEnabled || !createRouteActive) return;
+    let live = true;
+    void import("./pages/Create").then((mod) => {
+      if (live) setCreateScreen(() => mod.Create);
+    });
+    return () => {
+      live = false;
+    };
+  }, [createRouteActive]);
 
   useEffect(() => {
     void ipc.getSettings().then(setSettings);
@@ -56,6 +83,17 @@ export default function App() {
         <div className="flex flex-col items-center gap-4 animate-pulse">
           <BrandMark size="lg" />
         </div>
+      </div>
+    );
+  }
+
+  if (createRouteEnabled && createRouteActive && CreateScreen) {
+    const Create = CreateScreen;
+    return (
+      <div className="flex h-full">
+        <main className="min-w-0 flex-1">
+          <Create />
+        </main>
       </div>
     );
   }
