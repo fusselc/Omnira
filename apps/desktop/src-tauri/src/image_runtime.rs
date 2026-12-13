@@ -834,6 +834,26 @@ impl ProgressParser {
             let line = String::from_utf8_lossy(&segment[..segment.len() - 1]);
             events.extend(self.parse_segment(&line));
         }
+        // Pinned-build progress bars are CR-prefixed and end with the
+        // ANSI clear-to-EOL sequence (`ESC[K` / `[K`) but carry NO
+        // trailing `\r`/`\n`: the next update's leading `\r` is what
+        // closes the segment above. Emitting only on that delimiter
+        // lags one step behind the worker (Step 7 F2: the last two bars
+        // arrived coalesced with `sample completed`, and a 2-step job
+        // never rendered Generating). A buffered segment that already
+        // ends in `[K` is a complete bar update -- nothing further is
+        // appended to it -- so parse it now. Partial bars and partial
+        // ANSI sequences do not end in `[K` and stay buffered. An
+        // eagerly parsed bar leaves only the following `\r`/`\n` as
+        // empty segments, so it cannot be emitted twice.
+        if self.pending.ends_with(b"[K") {
+            let raw = String::from_utf8_lossy(&self.pending).into_owned();
+            let cleaned = strip_ansi(&raw);
+            if parse_progress_bar(cleaned.trim()).is_some() {
+                self.pending.clear();
+                events.extend(self.parse_segment(&raw));
+            }
+        }
         events
     }
 
@@ -1499,6 +1519,60 @@ mod tests {
     }
 
     #[test]
+    fn parser_emits_cr_bar_when_chunk_ends_at_ansi_clear() {
+        // Live pipe chunking (Step 7 F2): each pinned-build bar update
+        // arrives as its own read ending in `ESC[K` with NO trailing
+        // `\r` or `\n`; the delimiter that closes a bar is the NEXT
+        // update's leading `\r`. The parser must emit a bar as soon as
+        // its terminating `ESC[K` arrives instead of lagging one step
+        // behind (previously a 2-step job showed no Generating state).
+        let mut parser = ProgressParser::default();
+        assert!(parser
+            .feed_bytes(b"[I] sampling started: method=euler_a, steps=2 --- sampling.cpp:59\n")
+            .is_empty());
+        assert_eq!(
+            parser.feed_bytes(b"\r  |=========================> | 1/2 - 23.19s/it - ETA 00:23\x1b[K"),
+            vec![ImageJobEvent::Sampling {
+                step: 1,
+                total: 2,
+                eta: Some("00:23".to_string()),
+            }]
+        );
+        assert_eq!(
+            parser.feed_bytes(b"\r  |==================================================| 2/2 - 20.56s/it\x1b[K"),
+            vec![ImageJobEvent::Sampling {
+                step: 2,
+                total: 2,
+                eta: None,
+            }]
+        );
+        // The `\r\n` printed after the final bar, and the end-of-stream
+        // flush, must not re-emit either bar.
+        assert!(parser.feed_bytes(b"\r\n").is_empty());
+        assert!(parser.finish().is_empty());
+    }
+
+    #[test]
+    fn parser_does_not_emit_mid_bar_or_mid_ansi() {
+        // A chunk boundary inside the bar text (partial ETA) or inside
+        // the terminating ANSI sequence must not emit early.
+        let mut parser = ProgressParser::default();
+        parser.feed_bytes(b"[I] sampling started: method=euler_a, steps=20\n");
+        assert!(parser
+            .feed_bytes(b"\r  |==> | 1/20 - 3.15s/it - ETA 00:5")
+            .is_empty());
+        assert!(parser.feed_bytes(b"9 \x1b").is_empty());
+        assert_eq!(
+            parser.feed_bytes(b"[K"),
+            vec![ImageJobEvent::Sampling {
+                step: 1,
+                total: 20,
+                eta: Some("00:59".to_string()),
+            }]
+        );
+    }
+
+    #[test]
     fn parser_distinguishes_tensor_load_bar_from_sampling() {
         let mut parser = ProgressParser::default();
         let events = parser.feed_bytes(
@@ -1541,9 +1615,13 @@ mod tests {
 
     #[test]
     fn parser_flushes_trailing_partial_line_on_finish() {
+        // A trailing bar without a terminator OR its ANSI clear (stream
+        // ended mid-update) stays buffered until `finish()` -- bars
+        // ending in `[K` now emit eagerly in `feed_bytes` (see
+        // `parser_emits_cr_bar_when_chunk_ends_at_ansi_clear`).
         let mut parser = ProgressParser::default();
         parser.feed_bytes(b"[I] sampling started: method=euler_a, steps=20\n");
-        assert!(parser.feed_bytes(b"  |==| 20/20 - 4.31it/s [K").is_empty());
+        assert!(parser.feed_bytes(b"  |==| 20/20 - 4.31it/s").is_empty());
         assert_eq!(
             parser.finish(),
             vec![ImageJobEvent::Sampling {
@@ -1816,6 +1894,39 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn parser_capture_emits_first_step_as_soon_as_its_bar_arrives() {
+        // Split the captured CPU stdout right after the first true 1/2
+        // bar's `ESC[K` (where the live pipe delivers when step 1
+        // completes): step 1 must already have been emitted, and feeding
+        // the remainder must yield the usual full event sequence exactly
+        // once.
+        let capture = cpu_capture_fixture();
+        let first_step = find_subslice(&capture, b"| 1/2 -");
+        let esc = first_step + find_subslice(&capture[first_step..], b"\x1b[K");
+        let split = esc + 3; // just past the `K` of `ESC[K`
+        let mut parser = ProgressParser::default();
+        let prefix_events = parser.feed_bytes(&capture[..split]);
+        assert!(
+            prefix_events.contains(&ImageJobEvent::Sampling {
+                step: 1,
+                total: 2,
+                eta: Some("00:23".to_string()),
+            }),
+            "first step must emit when its bar arrives, before the rest: {prefix_events:?}"
+        );
+        assert!(
+            !prefix_events
+                .iter()
+                .any(|e| matches!(e, ImageJobEvent::Sampling { step: 2, .. })),
+            "second step has not arrived yet: {prefix_events:?}"
+        );
+        let mut events = prefix_events;
+        events.extend(parser.feed_bytes(&capture[split..]));
+        events.extend(parser.finish());
+        assert_capture_events(&events);
     }
 
     #[test]
