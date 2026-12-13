@@ -19,6 +19,7 @@ import type {
   RuntimeStatus,
   Settings,
 } from "./ipc";
+import { validateImageDimensions } from "./imageBounds";
 
 export const isMockMode =
   typeof window !== "undefined" &&
@@ -283,13 +284,23 @@ export async function mockInvoke(cmd: string, args?: Record<string, unknown>): P
       return [...imageModels];
     case "add_image_model": {
       const path = args!.path as string;
+      const lowerPath = path.toLowerCase();
       const entry: ImageModelEntry = {
         id: id(),
         name: path.split(/[\\/]/).pop()?.replace(/\.(safetensors|gguf)$/i, "") ?? "Image model",
         path,
         file_size_bytes: 2_159_330_000,
-        format: path.toLowerCase().endsWith(".gguf") ? "gguf" : "safetensors",
-        architecture: "sd1",
+        format: lowerPath.endsWith(".gguf") ? "gguf" : "safetensors",
+        // Mock inference by filename so dev testing can exercise each
+        // architecture's Step 6 bounds/defaults without real files.
+        architecture:
+          lowerPath.includes("sdxl") ||
+          lowerPath.includes("sd_xl") ||
+          lowerPath.includes("sd-xl")
+            ? "sdxl"
+            : lowerPath.includes("sd2") || lowerPath.includes("sd_2")
+              ? "sd2"
+              : "sd1",
         last_used_at: null,
         added_at: now(),
         status: "ok",
@@ -338,6 +349,15 @@ export async function mockInvoke(cmd: string, args?: Record<string, unknown>): P
       const model = imageModels.find((m) => m.id === request.modelId);
       if (!model) {
         throw mockAppError("ModelFileMissing", "unknown image model id");
+      }
+      // Step 6 per-architecture bounds mirror (prompt-free detail).
+      const dimensionError = validateImageDimensions(
+        model.architecture,
+        request.width,
+        request.height,
+      );
+      if (dimensionError) {
+        throw mockAppError("GenerationFailed", dimensionError);
       }
       const jobId = request.jobId ?? id();
       usedMockImageJobIds.add(jobId);
