@@ -25,7 +25,7 @@ pub enum ErrorCode {
 }
 
 /// The structured error surfaced to the frontend over IPC.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppError {
     pub code: ErrorCode,
     /// Friendly, plain-language message shown to the user.

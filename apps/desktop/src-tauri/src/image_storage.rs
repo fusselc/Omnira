@@ -720,6 +720,17 @@ fn image_file_present(images_dir: &Path, file_name: &str) -> bool {
     }
 }
 
+/// Resolve a stored `file_name` to its path directly inside `images_dir`,
+/// refusing any name that is not a single simple relative component (the
+/// same validation deletion applies). Step 5's `image_read` uses this so a
+/// tampered row can never aim a read outside `images\`.
+pub fn resolve_image_file_path(images_dir: &Path, file_name: &str) -> Result<PathBuf, AppError> {
+    if !is_simple_file_name(file_name) {
+        return Err(output_failed("stored image file name is unsafe"));
+    }
+    Ok(images_dir.join(file_name))
+}
+
 /// Best-effort removal of one image file. Returns false (file left behind
 /// for startup reconciliation) when the path is unsafe (outside
 /// `images_dir`), is a symlink/reparse point, is not a regular file, or
@@ -2367,6 +2378,56 @@ CREATE INDEX IF NOT EXISTS idx_model_id_history_path
         assert_eq!(report.prompt_temp_dirs_removed, 0);
         assert_eq!(report.missing_image_rows, 1);
         assert_eq!(storage.list_images(&images_dir).unwrap().len(), 2);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn reconcile_partial_fs_failures_do_not_fail_whole_reconcile() {
+        // "Ran with skips" must not become a whole-session failure: only
+        // the initial DB read can fail the whole reconcile. A staging
+        // path that is a regular file (not a directory) makes the staging
+        // sweep unreadable; the row-less sweep still runs and Ok returns.
+        let root = test_root("reconcile-partial");
+        let storage = open_test_storage(&root);
+        let images_dir = root.join("images");
+        let temp_sim = root.join("temp-sim");
+        std::fs::create_dir_all(&temp_sim).unwrap();
+        write(&images_dir.join("orphan.png"), b"row-less");
+        let staging_file = root.join("staging-is-a-file");
+        write(&staging_file, b"not a directory");
+
+        let report = storage
+            .reconcile_image_storage(&images_dir, &staging_file, &temp_sim, UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(report.staging_entries_removed, 0, "unreadable sweep skipped");
+        assert_eq!(report.rowless_files_removed, 1, "other sweeps still ran");
+        assert!(!images_dir.join("orphan.png").exists());
+        cleanup(&root);
+    }
+
+    #[test]
+    fn reconcile_db_failure_is_whole_reconcile_failure() {
+        // The one "could not run at all" path: the initial file-name read
+        // fails, so no sweep runs and the caller must disable image
+        // commands for the session (lib.rs keeps the manager
+        // unreconciled, commands reject BackendUnavailable).
+        let root = test_root("reconcile-db-failure");
+        let storage = open_test_storage(&root);
+        let images_dir = root.join("images");
+        let staging_dir = images_dir.join(".staging");
+        let temp_sim = root.join("temp-sim");
+        std::fs::create_dir_all(&temp_sim).unwrap();
+        storage
+            .with(|c| {
+                c.execute_batch("DROP TABLE images")?;
+                Ok(())
+            })
+            .unwrap();
+
+        let err = storage
+            .reconcile_image_storage(&images_dir, &staging_dir, &temp_sim, UNIX_EPOCH)
+            .unwrap_err();
+        assert_eq!(err.code, crate::errors::ErrorCode::BackendUnavailable);
         cleanup(&root);
     }
 

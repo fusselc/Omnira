@@ -5,8 +5,15 @@
  * runtime (roadmap Phase 2). Never active inside the packaged app.
  */
 import type {
+  AppError,
   Conversation,
   DiagnosticsSnapshot,
+  ErrorCode,
+  ImageEntry,
+  ImageGenerateRequest,
+  ImageJobEvent,
+  ImageModelEntry,
+  ImageRuntimeStatus,
   Message,
   ModelEntry,
   RuntimeStatus,
@@ -56,6 +63,78 @@ const stoppedRuntime = (): RuntimeStatus => ({
   context_size: null,
   last_error: null,
 });
+
+// -- Mock image provider (Phase 7 Step 5 plumbing) -------------------------
+
+const imageModels: ImageModelEntry[] = [];
+const mockImages: ImageEntry[] = [];
+const imageRuntimeStatus: ImageRuntimeStatus = {
+  storage_reconciled: true,
+  available: true,
+  variant: "cpu",
+  fallback_reason: null,
+  last_error: null,
+};
+
+type MockImageJobListener = (event: ImageJobEvent) => void;
+const mockImageJobListeners = new Map<string, Set<MockImageJobListener>>();
+
+/** Subscribe to mock `image-job:{jobId}` events (browser-dev mode). */
+export function subscribeMockImageJob(
+  jobId: string,
+  listener: MockImageJobListener,
+): () => void {
+  let set = mockImageJobListeners.get(jobId);
+  if (!set) {
+    set = new Set();
+    mockImageJobListeners.set(jobId, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+  };
+}
+
+function emitMockImageJob(jobId: string, event: ImageJobEvent): void {
+  mockImageJobListeners.get(jobId)?.forEach((listener) => listener(event));
+}
+
+interface ActiveMockImageJob {
+  jobId: string;
+  modelId: string;
+  timers: ReturnType<typeof setTimeout>[];
+}
+
+let activeMockImageJob: ActiveMockImageJob | null = null;
+
+/** Every mock job id ever started this session (mirrors the Rust core:
+ *  a finished id's stream already carried its terminal, so it stays
+ *  burned and can never be reused, cancelled-into, or re-emitted on). */
+const usedMockImageJobIds = new Set<string>();
+
+const CANONICAL_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function mockAppError(code: ErrorCode, detail: string): AppError {
+  return {
+    code,
+    message: "Something unexpected went wrong.",
+    suggested_action: "Try again; details are in Advanced Diagnostics.",
+    detail,
+  };
+}
+
+function cancelMockImageJob(jobId: string): void {
+  if (!activeMockImageJob || activeMockImageJob.jobId !== jobId) return;
+  const job = activeMockImageJob;
+  activeMockImageJob = null; // clear before emitting, mirroring the Rust guard
+  job.timers.forEach((t) => clearTimeout(t));
+  emitMockImageJob(job.jobId, { kind: "cancelled" });
+}
+
+// 1x1 transparent PNG for mock image_read responses.
+const MOCK_PNG_DATA_URL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
 
 export async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
   switch (cmd) {
@@ -197,6 +276,136 @@ export async function mockInvoke(cmd: string, args?: Record<string, unknown>): P
     }
     case "diagnostics_export":
       return "C:\\Users\\you\\AppData\\Local\\Omnira\\diagnostics\\omnira-diagnostics-mock.json";
+
+    case "image_runtime_status":
+      return imageRuntimeStatus;
+    case "list_image_models":
+      return [...imageModels];
+    case "add_image_model": {
+      const path = args!.path as string;
+      const entry: ImageModelEntry = {
+        id: id(),
+        name: path.split(/[\\/]/).pop()?.replace(/\.(safetensors|gguf)$/i, "") ?? "Image model",
+        path,
+        file_size_bytes: 2_159_330_000,
+        format: path.toLowerCase().endsWith(".gguf") ? "gguf" : "safetensors",
+        architecture: "sd1",
+        last_used_at: null,
+        added_at: now(),
+        status: "ok",
+      };
+      imageModels.unshift(entry);
+      return entry;
+    }
+    case "remove_image_model": {
+      // Cancels an active job using this model; images are kept.
+      const activeJob = activeMockImageJob;
+      if (activeJob && activeJob.modelId === args!.id) {
+        cancelMockImageJob(activeJob.jobId);
+      }
+      const idx = imageModels.findIndex((m) => m.id === args!.id);
+      if (idx >= 0) imageModels.splice(idx, 1);
+      return;
+    }
+    case "rename_image_model": {
+      const m = imageModels.find((m) => m.id === args!.id);
+      if (m) m.name = (args!.name as string).trim();
+      return;
+    }
+    case "image_generate": {
+      const request = args!.request as ImageGenerateRequest;
+      // Mirror the Rust core's pre-claim gates: canonical string form
+      // (uppercase/braced/hyphenless forms reject even though a UUID
+      // parser might accept them), then session-used and existing-image
+      // collisions, then the one-active-job rule. All reject before any
+      // timer/event exists.
+      if (request.jobId !== undefined && !CANONICAL_UUID_RE.test(request.jobId)) {
+        throw mockAppError("GenerationFailed", "invalid image job id");
+      }
+      if (
+        request.jobId !== undefined &&
+        (usedMockImageJobIds.has(request.jobId) ||
+          mockImages.some((i) => i.id === request.jobId))
+      ) {
+        throw mockAppError("GenerationFailed", "image job id already in use");
+      }
+      if (activeMockImageJob) {
+        throw mockAppError(
+          "GenerationFailed",
+          "an image job is already active",
+        );
+      }
+      const model = imageModels.find((m) => m.id === request.modelId);
+      if (!model) {
+        throw mockAppError("ModelFileMissing", "unknown image model id");
+      }
+      const jobId = request.jobId ?? id();
+      usedMockImageJobIds.add(jobId);
+      const job: ActiveMockImageJob = { jobId, modelId: request.modelId, timers: [] };
+      activeMockImageJob = job;
+      const after = (ms: number, fn: () => void) => {
+        job.timers.push(setTimeout(fn, ms));
+      };
+      after(0, () => emitMockImageJob(jobId, { kind: "queued" }));
+      after(10, () => emitMockImageJob(jobId, { kind: "loading" }));
+      after(20, () => emitMockImageJob(jobId, { kind: "progress", step: 1, total: 2 }));
+      after(30, () => emitMockImageJob(jobId, { kind: "progress", step: 2, total: 2 }));
+      after(40, () => {
+        if (activeMockImageJob !== job) return;
+        const imageId = id();
+        mockImages.unshift({
+          id: imageId,
+          model_id: request.modelId,
+          prompt: request.prompt,
+          negative_prompt: request.negativePrompt ?? null,
+          width: request.width,
+          height: request.height,
+          steps: request.steps,
+          cfg_scale: request.cfgScale,
+          seed: request.seed ?? 42,
+          sampler: request.sampler ?? "default",
+          runtime_variant: "cpu",
+          file_name: `${imageId}.png`,
+          file_size_bytes: 1234,
+          duration_ms: 40,
+          created_at: now(),
+          status: "ok",
+        });
+        model.last_used_at = now();
+        activeMockImageJob = null; // clear before emitting terminal
+        emitMockImageJob(jobId, { kind: "completed", image_id: imageId });
+      });
+      return jobId;
+    }
+    case "image_cancel":
+      cancelMockImageJob(args!.jobId as string);
+      return;
+    case "list_images":
+      return [...mockImages];
+    case "image_read": {
+      const image = mockImages.find((i) => i.id === args!.id);
+      if (!image) {
+        throw mockAppError("ModelFileMissing", "unknown image id");
+      }
+      if (image.status === "missing") {
+        throw mockAppError("ModelFileMissing", "image file is missing");
+      }
+      return MOCK_PNG_DATA_URL;
+    }
+    case "delete_image": {
+      const idx = mockImages.findIndex((i) => i.id === args!.id);
+      if (idx >= 0) mockImages.splice(idx, 1);
+      return;
+    }
+    case "clear_images":
+      if (activeMockImageJob) {
+        throw mockAppError(
+          "GenerationFailed",
+          "clearing images is blocked while an image job is active",
+        );
+      }
+      mockImages.length = 0;
+      return;
 
     default:
       throw new Error(`mock backend: unknown command ${cmd}`);

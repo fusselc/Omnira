@@ -4,6 +4,7 @@ mod config;
 mod diagnostics;
 pub mod errors;
 pub mod gguf;
+pub mod image_jobs;
 pub mod image_runtime;
 pub mod image_storage;
 mod logging;
@@ -17,10 +18,36 @@ use commands::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let process_started_at = std::time::SystemTime::now();
     paths::ensure_dirs().expect("failed to create Omnira data directories");
     logging::info("app.start", env!("CARGO_PKG_VERSION"));
 
     let storage = storage::Storage::open().expect("failed to open local database");
+
+    // Image storage reconciliation runs synchronously here, before the
+    // Tauri builder (and therefore any image command) exists, so image IPC
+    // is never served against unreconciled state (image-provider.md
+    // section 6). The age gate for the prompt-temp-dir sweep is the real
+    // process start captured above. Only counts are logged (inside the
+    // reconcile fn); a failure leaves the manager unreconciled so image
+    // commands reject with a typed BackendUnavailable instead of serving.
+    let image_reconciled = match storage.reconcile_image_storage(
+        &paths::images_dir(),
+        &paths::image_staging_dir(),
+        &std::env::temp_dir(),
+        process_started_at,
+    ) {
+        Ok(_) => true,
+        Err(e) => {
+            logging::error(
+                "image.storage.reconcile_failed",
+                &format!("code={:?}", e.code),
+            );
+            false
+        }
+    };
+    let image_jobs = image_jobs::ImageJobManager::new(image_reconciled);
+    let storage = std::sync::Arc::new(storage);
     match storage.rebind_orphaned_conversations_if_single_model() {
         Ok(Some(outcome)) if outcome.updated > 0 => {
             logging::info(
@@ -50,6 +77,7 @@ pub fn run() {
             storage,
             runtime: runtime::RuntimeManager::default(),
             chat_streams: chat_proxy::ChatStreams::default(),
+            image_jobs,
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
@@ -76,6 +104,17 @@ pub fn run() {
             commands::chat_abandon_stream,
             commands::diagnostics_snapshot,
             commands::diagnostics_export,
+            commands::image_runtime_status,
+            commands::list_image_models,
+            commands::add_image_model,
+            commands::remove_image_model,
+            commands::rename_image_model,
+            commands::image_generate,
+            commands::image_cancel,
+            commands::list_images,
+            commands::image_read,
+            commands::delete_image,
+            commands::clear_images,
         ])
         .on_window_event(|window, event| {
             // Shut down the managed runtime on app exit (normal path; the Job
@@ -83,6 +122,11 @@ pub fn run() {
             if let tauri::WindowEvent::Destroyed = event {
                 use tauri::Manager;
                 let state: tauri::State<AppState> = window.state();
+                // Cancel any active image job and confirm its task (and
+                // thus the supervised worker) is gone; the Job Object is
+                // the backstop on crash/force-kill. Chat is untouched.
+                let image_jobs = state.image_jobs.clone();
+                tauri::async_runtime::block_on(image_jobs.shutdown());
                 if let Some(rt) = state.runtime.take_runtime() {
                     tauri::async_runtime::block_on(runtime::stop(rt));
                 }

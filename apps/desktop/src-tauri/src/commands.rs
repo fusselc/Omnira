@@ -2,25 +2,33 @@
 //! webview can reach (security layer 1, docs/local-security-boundary.md).
 //! The frontend mirror of this contract is src/lib/ipc.ts.
 
-use tauri::{Manager, State};
+use std::sync::Arc;
+
+use tauri::{Emitter, Manager, State};
 
 use crate::chat_proxy::{ChatRequestMessage, ChatStreams};
 use crate::config;
 use crate::diagnostics;
 use crate::errors::{AppError, ErrorCode};
 use crate::gguf;
+use crate::image_jobs::{
+    production_runner, read_image_data_url, ImageJobManager, JobDeps, ProbeFn,
+};
 use crate::logging;
+use crate::paths;
 use crate::runtime::{self, RuntimeManager};
 use crate::storage::Storage;
 use crate::types::{
-    ChatEndpoint, Conversation, DiagnosticsSnapshot, Message, MessageRole, MessageStatus,
+    ChatEndpoint, Conversation, DiagnosticsSnapshot, ImageEntry, ImageGenerateIpcRequest,
+    ImageJobIpcEvent, ImageModelEntry, ImageRuntimeStatus, Message, MessageRole, MessageStatus,
     ModelEntry, RuntimeState, RuntimeStatus, Settings,
 };
 
 pub struct AppState {
-    pub storage: Storage,
+    pub storage: Arc<Storage>,
     pub runtime: RuntimeManager,
     pub chat_streams: ChatStreams,
+    pub image_jobs: ImageJobManager,
 }
 
 // ---------------------------------------------------------------------------
@@ -334,4 +342,144 @@ pub fn diagnostics_snapshot(state: State<AppState>) -> DiagnosticsSnapshot {
 #[tauri::command]
 pub fn diagnostics_export(state: State<AppState>, include_paths: bool) -> Result<String, AppError> {
     diagnostics::export(&state.runtime, include_paths, None)
+}
+
+// ---------------------------------------------------------------------------
+// Images (Phase 7 Step 5; registered but called by no visible screen yet)
+// ---------------------------------------------------------------------------
+//
+// Thin wrappers over `ImageJobManager` + the Step 4 storage functions. The
+// webview reaches the image subsystem only here; the `sd-cli` worker has
+// no socket and is never contacted directly (ADR 0002 D3/D4). Job events
+// are emitted as `image-job:{job_id}`, mirroring `chat-stream:{stream_id}`.
+
+fn image_probe(app: &tauri::AppHandle) -> ProbeFn {
+    let resource_dir = app.path().resource_dir().ok();
+    Arc::new(move || {
+        let resource_dir = resource_dir.clone();
+        let preferred = config::load().preferred_image_runtime_variant;
+        Box::pin(async move {
+            crate::image_runtime::probe_variant(
+                resource_dir,
+                preferred,
+                &crate::image_runtime::ImageJobCancel::default(),
+            )
+            .await
+        })
+    })
+}
+
+fn image_deps(app: &tauri::AppHandle, state: &State<'_, AppState>) -> JobDeps {
+    JobDeps {
+        storage: state.storage.clone(),
+        images_dir: paths::images_dir(),
+        staging_root: paths::image_staging_dir(),
+        probe: image_probe(app),
+        runner: production_runner(app.path().resource_dir().ok()),
+    }
+}
+
+#[tauri::command]
+pub async fn image_runtime_status(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ImageRuntimeStatus, AppError> {
+    state.image_jobs.status(&image_probe(&app)).await
+}
+
+#[tauri::command]
+pub fn list_image_models(state: State<'_, AppState>) -> Result<Vec<ImageModelEntry>, AppError> {
+    state.image_jobs.ensure_reconciled()?;
+    state.storage.list_image_models()
+}
+
+#[tauri::command]
+pub fn add_image_model(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ImageModelEntry, AppError> {
+    state.image_jobs.ensure_reconciled()?;
+    let entry = state.storage.add_image_model(&path)?;
+    logging::info("image.model.add", "registered");
+    Ok(entry)
+}
+
+/// Cancels an active job using this model first, then removes only the
+/// registry row. Images generated with it and the model file are kept.
+#[tauri::command]
+pub fn remove_image_model(state: State<'_, AppState>, id: String) -> Result<(), AppError> {
+    state.image_jobs.ensure_reconciled()?;
+    if state.image_jobs.cancel_active_for_model(&id) {
+        logging::info("image.model.remove", "cancelling active job using model");
+    }
+    state.storage.remove_image_model(&id)
+}
+
+#[tauri::command]
+pub fn rename_image_model(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<(), AppError> {
+    state.image_jobs.ensure_reconciled()?;
+    state.storage.rename_image_model(&id, &name)
+}
+
+/// Starts a generation job in the background and returns its job id
+/// immediately. Rejections are typed command errors; the job's outcome
+/// arrives as `image-job:{job_id}` events ending in exactly one terminal.
+#[tauri::command]
+pub async fn image_generate(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    request: ImageGenerateIpcRequest,
+) -> Result<String, AppError> {
+    let sink_factory = {
+        let app = app.clone();
+        Arc::new(move |job_id: String| {
+            let app = app.clone();
+            let event_name = format!("image-job:{job_id}");
+            Arc::new(move |event: ImageJobIpcEvent| {
+                let _ = app.emit(&event_name, event);
+            }) as crate::image_jobs::ImageEventSink
+        }) as crate::image_jobs::ImageSinkFactory
+    };
+    let deps = image_deps(&app, &state);
+    state.image_jobs.start(deps, request, sink_factory).await
+}
+
+/// Idempotent: unknown or already-finished job ids are a no-op success.
+#[tauri::command]
+pub fn image_cancel(state: State<'_, AppState>, job_id: String) -> Result<(), AppError> {
+    state.image_jobs.ensure_reconciled()?;
+    state.image_jobs.cancel(&job_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_images(state: State<'_, AppState>) -> Result<Vec<ImageEntry>, AppError> {
+    state.image_jobs.ensure_reconciled()?;
+    state.storage.list_images(&paths::images_dir())
+}
+
+/// The only pixel path to the webview: a `data:image/png;base64,...` URL.
+#[tauri::command]
+pub fn image_read(state: State<'_, AppState>, id: String) -> Result<String, AppError> {
+    state.image_jobs.ensure_reconciled()?;
+    read_image_data_url(&state.storage, &paths::images_dir(), &id)
+}
+
+#[tauri::command]
+pub fn delete_image(state: State<'_, AppState>, id: String) -> Result<(), AppError> {
+    state.image_jobs.ensure_reconciled()?;
+    state.storage.delete_image(&id, &paths::images_dir())
+}
+
+#[tauri::command]
+pub fn clear_images(state: State<'_, AppState>) -> Result<(), AppError> {
+    state.image_jobs.ensure_reconciled()?;
+    // The real active flag: storage refuses while a job is running.
+    state
+        .storage
+        .clear_images(&paths::images_dir(), state.image_jobs.is_active())
 }
