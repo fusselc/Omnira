@@ -46,6 +46,50 @@ dev-only Create route).
    resident on the GPU. Note every GPU process present in Item P4 and keep
    the set constant within each item; change it only where an item says to.
 
+## Recommended execution order
+
+Run in this order (execution sequence only; item numbering is unchanged):
+
+Order: P1, P2, P3, P4, P5, P6, P7, 1, 2, 3, 4, 16, 5, 6, 7, 11, 12, 20, 14, 8, 9, 10, 13, 17, 18, 15, 19, 21, 22, 25.
+
+1. P1–P7 — prerequisites in order (P2 backup before any writes).
+2. Items 1, 2, 3, 4 — add models in place, SD 1.5 happy path, no-console check.
+3. Item 16 — SDXL baseline before Items 5–7: those cancels use SDXL jobs, and Item 13 needs an SDXL-generated gallery image.
+4. Items 5, 6, 7 — cancel during loading / sampling / decode, against the proven SDXL job.
+5. Items 11, 12 — full-job prompt secrecy, then second-job rejection while a job is active.
+6. Item 20 — offline / no-network run, while generation is proven; networking off for this item only.
+7. Item 14 (14a–14d) — error taxonomy; any renames/fixtures restored before the force-kill items.
+8. Items 8, 9 — back-to-back: Item 9 depends on Item 8's deliberate leftovers; do not clean up between them.
+9. Item 10 — persistence across a normal relaunch, after reconciliation.
+10. Item 13 — delete / clear-all / remove-model, after Item 16 (SDXL gallery image) and after the relaunch in Item 10.
+11. Items 17, 18 — after the baselines, as they change GPU residency: chat loaded (17), then the 2048 probe (18).
+12. Items 15, 19 — last among generation items: both rename `sd-cli` binaries aside.
+13. Items 21, 22, 25 — UI copy audit, chat regression, cleanup/evidence pack last.
+
+Before Items 3 and 16, and again before Item 18, close the third-party GPU
+consumers from P4 (at readiness: two Perplexity `llama-server` processes)
+and re-snapshot with `nvidia-smi`. Item 19 forces CPU by renaming the Vulkan
+`sd-cli` aside; the recorded `preferred_image_runtime_variant` then tries
+CPU first, so later runs can stick on CPU — hence the explicit
+restore-and-recheck step at the end of Items 15 and 19.
+
+Dependencies to stage before the named item:
+
+- Image already in gallery: Items 10, 13.
+- Chat model loaded: Item 17.
+- Networking off: Item 20.
+- Files renamed aside and restored: Items 14a, 14b, 15, 19.
+- Settings modified: Item 19; possibly Items 1 and 2 (a generation records
+  the working variant).
+
+Open items outside this run order (neither is in the run order above):
+
+- Item 23 stays BLOCKED-BY-SEQUENCE: blocked until Step 8 un-gates Create in
+  release builds; not PASS/FAIL here.
+- Item 24 is tracked separately: its opt-in integration harness needs its
+  own PR or a signed deviation recorded in the evidence file; Step 7
+  acceptance stays open until one exists.
+
 ## P. Prerequisites
 
 ### P1. Code and build baseline
@@ -549,7 +593,7 @@ Steps (maintainer-only, restore-verified): rename the dev-slot
 (`.moved-for-step7`), open Create, attempt a generate. Observe:
 `RuntimeMissing`/`RuntimeFailedToStart` friendly copy, Generate
 unavailable/rejected, no worker. Restore both names and re-run both
-`--version` probes (P3).
+`--version` probes (P3). Also read the recorded `preferred_image_runtime_variant` in the settings file and, if changed from the P2 backup value, restore it (read-only check; do not hand-edit unless needed to restore it).
 
 Evidence: copy shown, restore + `--version` outputs.
 
@@ -633,6 +677,10 @@ copy also resolves in your build, move that one too and record both).
 Run SD 1.5 at 512x512, steps 2, neutral prompt. Timestamp three moments:
 first "Generating... Step 2 of 2" (last progress), first "Finishing...",
 and the terminal state. Restore the Vulkan exe(s) and re-run `--version`.
+After restoring, check the recorded `preferred_image_runtime_variant` by
+reading the settings file (do not hand-edit unless needed to restore it):
+if it differs from the P2 backup value, restore the P2 backup value, then
+re-run one short SD 1.5 job confirming Vulkan again before further items.
 
 Context: spike CPU SD 1.5 was 437 s at 20 steps with 33 s VAE decode;
 Step 3's 2-step CPU fallback completed in 84 s (pre-parser-fix build).
