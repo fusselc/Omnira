@@ -32,6 +32,7 @@ import {
   type UnlistenImageJob,
 } from "../lib/imageJob";
 import {
+  forImageSurface,
   ipc,
   toAppError,
   type AppError,
@@ -391,13 +392,17 @@ export function Create() {
       : null;
   const storageError =
     runtimeStatus && !runtimeStatus.storage_reconciled
-      ? (runtimeStatus.last_error ??
-        toAppError(new Error("image storage is not ready")))
+      ? forImageSurface(
+          runtimeStatus.last_error ??
+            toAppError(new Error("image storage is not ready")),
+        )
       : null;
   const runtimeError =
     runtimeStatus && runtimeStatus.storage_reconciled && !runtimeStatus.available
-      ? (runtimeStatus.last_error ??
-        toAppError(new Error("image runtime is not available")))
+      ? forImageSurface(
+          runtimeStatus.last_error ??
+            toAppError(new Error("image runtime is not available")),
+        )
       : null;
   const progressPercent =
     jobState.total > 0
@@ -414,9 +419,11 @@ export function Create() {
         </p>
       </header>
 
-      {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
+      {error && (
+        <ErrorBanner error={forImageSurface(error)} onDismiss={() => setError(null)} />
+      )}
       {jobState.status === "failed" && jobState.error && (
-        <ErrorBanner error={jobState.error} />
+        <ErrorBanner error={forImageSurface(jobState.error)} />
       )}
       {storageError && (
         <div className="rounded-lg border border-accent-danger/30 bg-accent-danger/10 px-4 py-3 text-sm">
