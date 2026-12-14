@@ -30,8 +30,10 @@
 //!   asserted, so a silent pre-sampling fallback fails the test loudly
 //!   instead of passing as the wrong variant;
 //! - progress events parsed from live worker output are well-formed
-//!   (exactly one `Loading`, monotonic sampling steps ending at the
-//!   requested total, exactly one `Complete` on success);
+//!   (`Loading` present — the supervisor emits it at spawn and the
+//!   parser emits it once for the tensor-load bars — monotonic sampling
+//!   steps ending at the requested total, exactly one `Complete` on
+//!   success);
 //! - the output is a valid PNG of the requested dimensions with no
 //!   prompt-bearing text chunks (`tEXt`/`zTXt`/`iTXt` absent);
 //! - cancelling during sampling terminates the worker, removes any
@@ -584,7 +586,7 @@ async fn run_happy_path(variant: ImageRuntimeVariant, steps: u32, timeout: Durat
     assert_eq!(outcome.seed, TEST_SEED, "fixed test seed must be reported");
     let recorded = events.lock().expect("event list lock").clone();
     let (loading, sampling, saved, complete) = event_counts(&recorded);
-    assert_eq!(loading, 1, "exactly one Loading event");
+    assert!(loading >= 1, "at least one Loading event");
     assert!(sampling >= 1, "at least one Sampling event");
     assert!(saved <= 1, "at most one Saved event");
     assert_eq!(
@@ -690,7 +692,7 @@ async fn cancel_during_sampling() {
     );
     let recorded = events.lock().expect("event list lock").clone();
     let (loading, sampling, saved, complete) = event_counts(&recorded);
-    assert_eq!(loading, 1, "exactly one Loading event before cancel");
+    assert!(loading >= 1, "at least one Loading event before cancel");
     assert!(
         sampling >= 1,
         "cancel must have been issued from a Sampling event"
