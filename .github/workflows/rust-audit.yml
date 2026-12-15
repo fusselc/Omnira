@@ -1,0 +1,34 @@
+name: Rust audit
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust-audit:
+    name: rust-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      # Equivalent pinned approach to rustsec/audit-check (see the SEC-05
+      # commit message): audit-check v2.0.0 publishes its result through
+      # the Checks API, which truly requires checks: write, and finishes
+      # that separate check run as "failure" when critical advisories
+      # exist. Running the same pinned cargo-audit binary directly keeps
+      # the token at contents: read and keeps non-blocking behavior in
+      # this one step.
+      - name: Install cargo-audit v0.23.0 (locked)
+        run: cargo install --locked --version 0.23.0 cargo-audit
+      # Non-blocking while known advisories remain (8 vulnerabilities
+      # found locally on 2026-12-14; see the SEC-05 PR body for IDs).
+      # Remove continue-on-error once Cargo.lock is updated past the
+      # patched versions so this job becomes blocking.
+      - name: Audit Rust dependencies
+        continue-on-error: true
+        working-directory: apps/desktop/src-tauri
+        run: cargo audit
