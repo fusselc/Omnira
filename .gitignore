@@ -55,3 +55,20 @@ lerna-debug.log*
 *.njsproj
 *.sln
 *.sw?
+
+# Secrets and local data -- SEC-01: never commit credentials, keys, or
+# local runtime sidecar files. The tracked example file stays committable.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+id_rsa*
+*.keystore
+*credentials*
+settings.json
+*.db-wal
+*.db-shm
+*.db-journal
