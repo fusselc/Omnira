@@ -522,6 +522,21 @@ production bundle):
   near-instant mock gap); if Step 7 shows a long finishing window, the
   copy may need revisiting, but no new IPC event kind is implied here.
 
+- **Opt-in integration harness (Step 7 Item 24).** `apps/desktop/src-tauri/tests/image_integration.rs`
+  is an `#[ignore]`d, fail-closed harness that runs real generations through the supervisor
+  (`image_runtime::run_job`) on the requested variant when the operator points
+  `OMNIRA_TEST_IMAGE_MODEL` at a local SD 1.x checkpoint and supplies a neutral prompt primarily via
+  `OMNIRA_TEST_IMAGE_PROMPT_FILE` (fallback: `OMNIRA_TEST_IMAGE_PROMPT`; never hardcoded, never logged).
+  Default runs do not execute it: `cargo test --locked --lib` and the non-`--ignored` CI
+  `image_integration` step report it as ignored, it never downloads, references the
+  checkpoint in place, verifies the pinned `sd-cli` commit, writes output only to a TEMP
+  directory it removes, and byte-exactly restores `settings.json` after temporarily forcing
+  `preferred_image_runtime_variant` (the database is never touched). Forcing it with
+  `--ignored` without the prerequisites fails loudly instead of passing. Exact commands,
+  gating semantics, and scenarios (Vulkan/CPU happy paths, cancel during sampling) are in
+  the test file header; run results are recorded in
+  [phase7-step7-manual-checks.md](evidence/phase7-step7-manual-checks.md) Item 24.
+
 ## 10. Privacy and security
 
 - **No network.** The worker makes no network calls and opens no listening
