@@ -36,5 +36,8 @@ jobs:
       - name: Rust runtime spikes (fixture-dependent; SKIP without model/runtimes is expected and is not runtime coverage)
         working-directory: apps/desktop/src-tauri
         run: cargo test --locked --test runtime_spikes -- --nocapture
+      - name: Rust image integration harness (opt-in; 3 ignored without --ignored)
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --locked --test image_integration
       - run: npm test
       - run: npm run build
