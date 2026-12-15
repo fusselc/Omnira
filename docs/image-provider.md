@@ -525,9 +525,10 @@ production bundle):
 - **Opt-in integration harness (Step 7 Item 24).** `apps/desktop/src-tauri/tests/image_integration.rs`
   is an `#[ignore]`d, fail-closed harness that runs real generations through the supervisor
   (`image_runtime::run_job`) on the requested variant when the operator points
-  `OMNIRA_TEST_IMAGE_MODEL` at a local SD 1.x checkpoint and supplies a neutral prompt via
-  `OMNIRA_TEST_IMAGE_PROMPT` / `OMNIRA_TEST_IMAGE_PROMPT_FILE` (never hardcoded, never logged).
-  It does not run in `cargo test --locked --lib` or CI, never downloads, references the
+  `OMNIRA_TEST_IMAGE_MODEL` at a local SD 1.x checkpoint and supplies a neutral prompt primarily via
+  `OMNIRA_TEST_IMAGE_PROMPT_FILE` (fallback: `OMNIRA_TEST_IMAGE_PROMPT`; never hardcoded, never logged).
+  Default runs do not execute it: `cargo test --locked --lib` and the non-`--ignored` CI
+  `image_integration` step report it as ignored, it never downloads, references the
   checkpoint in place, verifies the pinned `sd-cli` commit, writes output only to a TEMP
   directory it removes, and byte-exactly restores `settings.json` after temporarily forcing
   `preferred_image_runtime_variant` (the database is never touched). Forcing it with

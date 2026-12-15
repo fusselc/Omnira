@@ -51,8 +51,10 @@
 //! # Gating semantics (fail-closed — read before running)
 //!
 //! - Every test is `#[ignore]`: default `cargo test --locked --lib`, the
-//!   integration-test binary in a default run, and CI (`windows-test`)
-//!   do not execute them. The ignored count is visible via
+//!   integration-test binary in a default run, and the CI (`windows-test`)
+//!   `cargo test --locked --test image_integration` step (run without
+//!   `--ignored`, for visibility) report them as ignored rather than
+//!   executing them. The ignored count is visible via
 //!   `cargo test --test image_integration -- --list`.
 //! - Forcing a run with `--ignored` without meeting the prerequisites
 //!   FAILS each test loudly: the gate prints a `SKIP ...` line with the
@@ -62,8 +64,10 @@
 //! - Prerequisites, checked in order, each fail-closed: Windows only;
 //!   `OMNIRA_TEST_IMAGE_MODEL` set, an existing file whose header sniffs
 //!   as SD 1.x (the harness is sized for SD 1.5 at 512x512); exactly one
-//!   of `OMNIRA_TEST_IMAGE_PROMPT` / `OMNIRA_TEST_IMAGE_PROMPT_FILE` set
-//!   to a non-empty neutral prompt; `%LOCALAPPDATA%` present; no
+//!   prompt source set to a non-empty neutral prompt — the primary route
+//!   is `OMNIRA_TEST_IMAGE_PROMPT_FILE` (a TEMP file holding the prompt),
+//!   with `OMNIRA_TEST_IMAGE_PROMPT` as the fallback;
+//!   `%LOCALAPPDATA%` present; no
 //!   `omnira.exe` process running; and, per variant, a resolved `sd-cli`
 //!   whose `--version` exits 0 and reports the pinned commit `1f84309`.
 //! - A missing binary, a wrong pinned commit, a missing model, a missing
@@ -90,8 +94,15 @@
 //!
 //! - No prompt text is hardcoded, printed, asserted on, or included in
 //!   panic messages. The prompt comes only from the operator's
-//!   environment (variable or file) at run time; only its length may be
-//!   printed. Never put a distinctive runbook phrase in this repo.
+//!   environment at run time — primarily `OMNIRA_TEST_IMAGE_PROMPT_FILE`
+//!   (a TEMP file holding the prompt), with `OMNIRA_TEST_IMAGE_PROMPT`
+//!   as fallback (exactly one source may be set); only its length may
+//!   be printed. Never put a distinctive runbook phrase in this repo.
+//! - Prompt-temp cleanup is proven in-test by count only: before and
+//!   after each scenario the harness counts `%TEMP%` directories named
+//!   exactly `omnira-image-prompt-<uuid>` (the supervisor's naming) and
+//!   asserts the after-count equals the before-count. It deletes
+//!   nothing there.
 //! - The checkpoint is referenced in place by absolute path from the
 //!   environment variable; the harness never copies, moves, renames, or
 //!   modifies it (header sniff reads only).
@@ -112,13 +123,14 @@
 //!
 //! ```powershell
 //! # from apps/desktop/src-tauri, one job at a time:
-//! $env:OMNIRA_TEST_IMAGE_MODEL = "E:\Models\stable-diffusion\v1-5-pruned-emaonly.safetensors"
-//! $env:OMNIRA_TEST_IMAGE_PROMPT = "<your neutral prompt>"  # never commit this; or set OMNIRA_TEST_IMAGE_PROMPT_FILE to a TEMP file holding it
+//! $env:OMNIRA_TEST_IMAGE_MODEL = "<path-to-sd15.safetensors>"
+//! $env:OMNIRA_TEST_IMAGE_PROMPT_FILE = "<temp-prompt-file-path>"  # primary route: TEMP file holding your neutral prompt; never commit it
+//! # fallback only (exactly one prompt source may be set): $env:OMNIRA_TEST_IMAGE_PROMPT = "<your neutral prompt>"
 //! cargo test --locked --test image_integration -- --ignored --test-threads=1 --nocapture
 //! ```
 //!
 //! Expected wall time: Vulkan happy path ~15-30 s, CPU happy path
-//! (1 step) ~60-120 s, cancel scenario ~10-20 s; under 5 minutes total
+//! (2 steps) ~60-180 s, cancel scenario ~10-20 s; under 5 minutes total
 //! on the Step 7 host. The third-party GPU consumers noted in the
 //! runbook, if present, are never touched by this harness.
 
@@ -198,6 +210,45 @@ fn count_processes(image_name: &str) -> Option<usize> {
     )
 }
 
+/// Count supervisor prompt temp directories in `%TEMP%` by exact
+/// production naming (`omnira-image-prompt-<canonical lowercase
+/// hyphenated uuid>`, a real directory — mirroring the name
+/// `image_runtime.rs` creates and `image_storage.rs` sweeps). Count
+/// only: matching names are never printed and nothing in `%TEMP%` is
+/// deleted here.
+fn count_prompt_temp_dirs() -> usize {
+    let entries = std::fs::read_dir(std::env::temp_dir())
+        .expect("harness must be able to list %TEMP% for the prompt-temp count");
+    let mut count = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(stem) = name.strip_prefix("omnira-image-prompt-") else {
+            continue;
+        };
+        match uuid::Uuid::parse_str(stem) {
+            Ok(u) if u.to_string() == stem => {}
+            _ => continue,
+        }
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn assert_prompt_temp_count_unchanged(before: usize) -> usize {
+    let after = count_prompt_temp_dirs();
+    assert_eq!(
+        after, before,
+        "supervisor prompt temp dir count must be unchanged after the scenario (counts only)"
+    );
+    after
+}
+
 fn pinned_binary(variant: ImageRuntimeVariant) -> PathBuf {
     let binary = sd_binary_candidates(None, variant)
         .into_iter()
@@ -229,10 +280,10 @@ fn load_prompt() -> String {
     let file = std::env::var_os("OMNIRA_TEST_IMAGE_PROMPT_FILE");
     match (inline, file) {
         (Some(_), Some(_)) => fail_closed(
-            "both OMNIRA_TEST_IMAGE_PROMPT and OMNIRA_TEST_IMAGE_PROMPT_FILE are set; set exactly one",
+            "both OMNIRA_TEST_IMAGE_PROMPT_FILE (primary) and OMNIRA_TEST_IMAGE_PROMPT (fallback) are set; set exactly one",
         ),
         (None, None) => fail_closed(
-            "no prompt supplied; set OMNIRA_TEST_IMAGE_PROMPT or OMNIRA_TEST_IMAGE_PROMPT_FILE (prompt text must come from the operator environment, never from this repo)",
+            "no prompt supplied; set OMNIRA_TEST_IMAGE_PROMPT_FILE (primary) or OMNIRA_TEST_IMAGE_PROMPT (fallback) (prompt text must come from the operator environment, never from this repo)",
         ),
         (Some(value), None) => {
             let prompt = value.to_string_lossy().trim().to_string();
@@ -544,6 +595,7 @@ async fn run_happy_path(variant: ImageRuntimeVariant, steps: u32, timeout: Durat
     let on_event: Arc<dyn Fn(ImageJobEvent) + Send + Sync> =
         Arc::new(move |event| collector.lock().expect("event list lock").push(event));
     let cancel = ImageJobCancel::default();
+    let prompt_temp_before = count_prompt_temp_dirs();
     let started = Instant::now();
     let result = tokio::time::timeout(
         timeout,
@@ -605,8 +657,9 @@ async fn run_happy_path(variant: ImageRuntimeVariant, steps: u32, timeout: Durat
         restored,
         "settings.json must be byte-identical after the harness preconditioning is undone"
     );
+    let prompt_temp_after = assert_prompt_temp_count_unchanged(prompt_temp_before);
     eprintln!(
-        "image_integration happy path ok: variant={:?} steps={} wall_ms={} output_bytes={} events_loading={} events_sampling={} events_saved={} events_complete={}",
+        "image_integration happy path ok: variant={:?} steps={} wall_ms={} output_bytes={} events_loading={} events_sampling={} events_saved={} events_complete={} prompt_temp_before={} prompt_temp_after={}",
         outcome.variant,
         steps,
         wall.as_millis(),
@@ -614,7 +667,9 @@ async fn run_happy_path(variant: ImageRuntimeVariant, steps: u32, timeout: Durat
         loading,
         sampling,
         saved,
-        complete
+        complete,
+        prompt_temp_before,
+        prompt_temp_after
     );
 }
 
@@ -627,7 +682,7 @@ async fn happy_path_vulkan() {
 #[tokio::test]
 #[ignore = "opt-in Item 24 harness: requires OMNIRA_TEST_IMAGE_MODEL + prompt env + pinned sd-cli; see file header"]
 async fn happy_path_cpu() {
-    run_happy_path(ImageRuntimeVariant::Cpu, 1, CPU_HAPPY_TIMEOUT).await;
+    run_happy_path(ImageRuntimeVariant::Cpu, 2, CPU_HAPPY_TIMEOUT).await;
 }
 
 #[tokio::test]
@@ -661,6 +716,7 @@ async fn cancel_during_sampling() {
             }
         }
     });
+    let prompt_temp_before = count_prompt_temp_dirs();
     let started = Instant::now();
     let result = tokio::time::timeout(
         CANCEL_TIMEOUT,
@@ -717,14 +773,17 @@ async fn cancel_during_sampling() {
         restored,
         "settings.json must be byte-identical after the harness preconditioning is undone"
     );
+    let prompt_temp_after = assert_prompt_temp_count_unchanged(prompt_temp_before);
     eprintln!(
-        "image_integration cancel ok: code={:?} wall_ms={} cancel_return_ms={} events_loading={} events_sampling={} events_saved={} events_complete={}",
+        "image_integration cancel ok: code={:?} wall_ms={} cancel_return_ms={} events_loading={} events_sampling={} events_saved={} events_complete={} prompt_temp_before={} prompt_temp_after={}",
         error.code,
         wall.as_millis(),
         cancel_return.map(|d| d.as_millis()).unwrap_or(u128::MAX),
         loading,
         sampling,
         saved,
-        complete
+        complete,
+        prompt_temp_before,
+        prompt_temp_after
     );
 }
