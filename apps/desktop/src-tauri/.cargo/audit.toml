@@ -1,0 +1,36 @@
+# cargo-audit configuration. The rust-audit workflow runs `cargo audit` from
+# this directory. cargo-audit 0.23.0 reads `./.cargo/audit.toml` and accepts
+# advisory IDs only in `ignore`; the reason for each ID is the comment above it.
+#
+# Every other finding from the 2026-12-15 triage is patched in Cargo.lock.
+# Do not add an ignore without a reason here.
+
+[advisories]
+ignore = [
+    # RUSTSEC-2026-0594 — cookie 0.18.1, patched in >=0.18.3.
+    # Left unchanged. Dependabot PR #56 already bumps cookie 0.18.1 to 0.18.3.
+    # The advisory applies only when a process forks and then seals private
+    # cookies. Applications that never fork are not affected, including every
+    # application on Windows. Omnira is a Windows desktop app and does not fork.
+    # cookie is reached through tauri, tauri-runtime, and wry.
+    # Remove this ignore when #56 merges.
+    "RUSTSEC-2026-0594",
+
+    # RUSTSEC-2026-0459 — libsqlite3-sys 0.35.0, patched in >=0.39.0.
+    # Intentionally not upgraded. rusqlite 0.37.0 with the bundled feature
+    # selects this crate. The patched libsqlite3-sys is published with
+    # rusqlite 0.41, which declares Rust 1.89. libsqlite3-sys 0.39 declares
+    # Rust 1.88. The owner has not decided whether to take that upgrade.
+    # Exposure: bundled SQLite before 3.54.0 can return uninitialized
+    # page-cache memory when a process opens a database file together with a
+    # sibling -wal file whose page size differs. The vector is local and
+    # requires opening that pair. Omnira opens its own database at
+    # %LOCALAPPDATA%\Omnira\data\omnira.db (it turns WAL on itself) and does
+    # not open a caller-supplied database file.
+    "RUSTSEC-2026-0459",
+
+    # RUSTSEC-2026-0543 — chrono 0.4.45. Informational: chrono is unmaintained.
+    # No patched release exists. chrono is a direct dependency, used for UTC
+    # timestamps. Replacing it is outside this triage.
+    "RUSTSEC-2026-0543",
+]

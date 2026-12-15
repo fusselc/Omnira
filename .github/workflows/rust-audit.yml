@@ -20,15 +20,16 @@ jobs:
       # the Checks API, which truly requires checks: write, and finishes
       # that separate check run as "failure" when critical advisories
       # exist. Running the same pinned cargo-audit binary directly keeps
-      # the token at contents: read and keeps non-blocking behavior in
-      # this one step.
+      # the token at contents: read. The step below is blocking.
       - name: Install cargo-audit v0.23.0 (locked)
         run: cargo install --locked --version 0.23.0 cargo-audit
-      # Non-blocking while known advisories remain (8 vulnerabilities
-      # found locally on 2026-12-14; see the SEC-05 PR body for IDs).
-      # Remove continue-on-error once Cargo.lock is updated past the
-      # patched versions so this job becomes blocking.
+      # Blocking. The 2026-12-15 triage patched the lockfile where that
+      # was a small compatible update. The three remaining findings are
+      # explicit ignores, with reasons, in
+      # apps/desktop/src-tauri/.cargo/audit.toml (cookie, deferred to
+      # Dependabot PR #56; libsqlite3-sys, rusqlite 0.41 / Rust 1.89 left
+      # for the owner; chrono, unmaintained with no patched release).
+      # A new advisory fails this job.
       - name: Audit Rust dependencies
-        continue-on-error: true
         working-directory: apps/desktop/src-tauri
         run: cargo audit
