@@ -31,9 +31,10 @@
 //!   instead of passing as the wrong variant;
 //! - progress events parsed from live worker output are well-formed
 //!   (`Loading` present — the supervisor emits it at spawn and the
-//!   parser emits it once for the tensor-load bars — monotonic sampling
-//!   steps ending at the requested total, exactly one `Complete` on
-//!   success);
+//!   parser emits it once for the tensor-load bars — exact sampling
+//!   steps `[1, 2]` for these 2-step requests, exactly one `Complete` on
+//!   success; CPU only, step 1 must arrive >= 1000 ms before step 2 /
+//!   `Complete`, guarding the F2 `ESC[K` coalescing regression);
 //! - the output is a valid PNG of the requested dimensions with no
 //!   prompt-bearing text chunks (`tEXt`/`zTXt`/`iTXt` absent);
 //! - cancelling during sampling terminates the worker, removes any
@@ -163,6 +164,9 @@ const NO_WORKER_POLL: Duration = Duration::from_secs(5);
 /// Cancel must surface as the job result well inside this bound after the
 /// token is set (supervisor target is 2 s incl. terminate-and-confirm).
 const CANCEL_RETURN_BOUND: Duration = Duration::from_secs(5);
+/// CPU-only F2 coalescing guard: step 1 must arrive at least this long
+/// before step 2 (or `Complete` when no step-2 stamp exists).
+const CPU_MIN_STEP_GAP: Duration = Duration::from_millis(1000);
 
 /// Serializes the harness tests: the settings backup/restore guard is
 /// process-global state, so parallel tests would race each other.
@@ -473,6 +477,7 @@ fn event_counts(events: &[ImageJobEvent]) -> (usize, usize, usize, usize) {
 fn assert_sampling_well_formed(events: &[ImageJobEvent], total: u32) {
     let mut previous = 0u32;
     let mut final_step = 0u32;
+    let mut steps: Vec<u32> = Vec::new();
     for event in events {
         if let ImageJobEvent::Sampling {
             step,
@@ -490,12 +495,47 @@ fn assert_sampling_well_formed(events: &[ImageJobEvent], total: u32) {
             );
             previous = *step;
             final_step = *step;
+            steps.push(*step);
         }
     }
     assert_eq!(
         final_step, total,
         "final sampling step must reach the requested total"
     );
+    // Exact sequence: for the harness's 2-step requests this is [1, 2].
+    let expected_steps: Vec<u32> = (1..=total).collect();
+    assert_eq!(
+        steps, expected_steps,
+        "sampling steps must equal the exact sequence steps={steps:?} total={total}"
+    );
+}
+
+/// CPU-only timing guard (numbers only in the failure message). Guards
+/// the F2 coalescing regression: bars ending in `ESC[K` must emit
+/// immediately, not be held to the next CR.
+fn assert_cpu_step_gap(recorded: &[(ImageJobEvent, Instant)]) {
+    let stamp = |want_step: u32| {
+        recorded.iter().find_map(|(event, at)| match event {
+            ImageJobEvent::Sampling { step, .. } if *step == want_step => Some(*at),
+            _ => None,
+        })
+    };
+    let complete_stamp = recorded.iter().find_map(|(event, at)| match event {
+        ImageJobEvent::Complete => Some(*at),
+        _ => None,
+    });
+    let step1 = stamp(1);
+    let end = stamp(2).or(complete_stamp);
+    let gap_ms = match (step1, end) {
+        (Some(start), Some(finish)) => finish.duration_since(start).as_millis(),
+        _ => u128::MAX,
+    };
+    assert!(
+        gap_ms >= CPU_MIN_STEP_GAP.as_millis(),
+        "cpu sampling step gap_ms={gap_ms} min_gap_ms={} steps=[1,2]",
+        CPU_MIN_STEP_GAP.as_millis()
+    );
+    eprintln!("image_integration cpu step gap_ms={gap_ms}");
 }
 
 /// Prompt-free PNG validation: signature, IHDR dimensions, chunk-type
@@ -590,10 +630,16 @@ async fn run_happy_path(variant: ImageRuntimeVariant, steps: u32, timeout: Durat
     let ready = gate(variant);
     let mut settings = SettingsGuard::force_variant(variant);
     let temp = TempJobDir::new();
-    let events: Arc<Mutex<Vec<ImageJobEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    // Timestamped entries: the CPU timing guard reads these stamps; the
+    // Vulkan path records them too but asserts nothing about timing.
+    let events: Arc<Mutex<Vec<(ImageJobEvent, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
     let collector = Arc::clone(&events);
-    let on_event: Arc<dyn Fn(ImageJobEvent) + Send + Sync> =
-        Arc::new(move |event| collector.lock().expect("event list lock").push(event));
+    let on_event: Arc<dyn Fn(ImageJobEvent) + Send + Sync> = Arc::new(move |event| {
+        collector
+            .lock()
+            .expect("event list lock")
+            .push((event, Instant::now()))
+    });
     let cancel = ImageJobCancel::default();
     let prompt_temp_before = count_prompt_temp_dirs();
     let started = Instant::now();
@@ -636,7 +682,8 @@ async fn run_happy_path(variant: ImageRuntimeVariant, steps: u32, timeout: Durat
         ),
     }
     assert_eq!(outcome.seed, TEST_SEED, "fixed test seed must be reported");
-    let recorded = events.lock().expect("event list lock").clone();
+    let stamped = events.lock().expect("event list lock").clone();
+    let recorded: Vec<ImageJobEvent> = stamped.iter().map(|(event, _at)| event.clone()).collect();
     let (loading, sampling, saved, complete) = event_counts(&recorded);
     assert!(loading >= 1, "at least one Loading event");
     assert!(sampling >= 1, "at least one Sampling event");
@@ -646,6 +693,10 @@ async fn run_happy_path(variant: ImageRuntimeVariant, steps: u32, timeout: Durat
         "exactly one Complete terminal-equivalent event"
     );
     assert_sampling_well_formed(&recorded, steps);
+    // CPU only: no timing assertion on the Vulkan path.
+    if matches!(variant, ImageRuntimeVariant::Cpu) {
+        assert_cpu_step_gap(&stamped);
+    }
     let output_size = std::fs::metadata(&outcome.output_path)
         .expect("output must exist")
         .len();
