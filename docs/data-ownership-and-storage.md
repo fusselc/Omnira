@@ -15,10 +15,14 @@ Everything lives under `%LOCALAPPDATA%\Omnira\`:
 | `logs\` | Local, prompt-free logs | Rotated text files |
 | `diagnostics\` | Optional export reports | JSON |
 
-**Planned (Phase 7, not shipped):** generated images under `images\`, a
-per-job `images\.staging\` directory, and `image_models` / `images` tables in
-`data\omnira.db`. Image model files are referenced in place like GGUF files.
-See [image-provider.md](image-provider.md) sections 6-8.
+**Phase 7 storage layer (Step 4, Rust core only -- no shipped feature, no
+Create UI):** generated images under `images\`, a per-job
+`images\.staging\<job_id>\` directory, and `image_models` / `images` tables in
+`data\omnira.db` (created with `CREATE TABLE IF NOT EXISTS`, so opening an
+existing database adds them without touching chat rows). Image model files
+are referenced in place like GGUF files. The Create screen is **not shipped**
+and stays hidden until every Phase 7 done criterion passes; see
+[image-provider.md](image-provider.md) sections 6-8.
 
 `%LOCALAPPDATA%` (not `%APPDATA%`) is deliberate: a local-first app with a
 SQLite database should not ride along with roaming profile sync.
@@ -35,6 +39,17 @@ SQLite database should not ride along with roaming profile sync.
   status (`complete`, `interrupted`).
 - **models** -- registry entries: id, friendly name, absolute file path, file
   size, GGUF metadata (trained context length), last-used timestamp, status.
+- **image_models** -- Phase 7 registry entries (separate from chat `models`):
+  id, display name, absolute in-place path (`UNIQUE`), file size, format
+  (`safetensors` / `gguf`), architecture (`sd1` / `sd2` / `sdxl`), added and
+  last-used timestamps. Validated by header sniffing at add time; status
+  (ok / missing / invalid / unsupported) is computed at read.
+- **images** -- generated-image metadata: id, originating image-model id
+  (**no foreign key**, so removing an image model keeps its images), prompt
+  and negative prompt (SQLite only -- never written into the PNG), dimensions,
+  steps, cfg scale, seed, sampler, runtime variant, the PNG `file_name`
+  (relative to `images\` only), file size, duration, created timestamp. Jobs
+  are in-memory only; there is no persisted job table.
 - **model_path_ids** -- internal path→id index used to keep the UUID stable
   across remove-then-add of the same file. Not a user-visible registry;
   `UNIQUE(path)` on `models` still means one live registry row per path.
@@ -96,6 +111,19 @@ metadata (timings, token counts). Never prompt or response content. See
 - Delete a single conversation.
 - Clear all conversations.
 - Remove a model registry entry (file untouched).
+- Phase 7 storage layer (Step 4): delete an image removes its row, then its
+  file (a failed file delete leaves the file for startup reconciliation and
+  does not fail the delete); clear-all-images does the same per row, then
+  removes remaining regular files under `images\`, and is refused while an
+  image job is active (enforced by the Step 5 IPC layer passing that state
+  into the storage function); removing an image model removes only its
+  registry row -- the model file and its generated images are kept. Startup
+  reconciliation (storage function added in Step 4, called at startup from
+  Step 5) purges `images\.staging\`, deletes row-less files in `images\`,
+  reports rows with missing files without dropping them, and sweeps stale
+  `omnira-image-prompt-<uuid>` temp directories older than process start.
+  Paths are validated to stay inside `images\`; symlinks/reparse points are
+  never followed out.
 - Settings shows exactly where Omnira stores local data.
 
 ## 7. Diagnostics export

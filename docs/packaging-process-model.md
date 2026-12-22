@@ -75,16 +75,54 @@ Current pin: llama.cpp release tag `b9859`
 (commit `4fc4ec5541b243957ae5099edb67372f8f3b550e`). Artifact names and SHA-256
 checksums are recorded in `THIRD_PARTY_LICENSES` and in the packaging script.
 
+### Phase 7 image worker (stable-diffusion.cpp)
+
+Per [ADR 0002](adr/0002-image-provider-worker.md) D6, the installer bundles
+the Vulkan and CPU `sd-cli` variants; the fetch script downloads both by
+default (`-SkipSd` fetches chat runtimes only):
+
+- **Vulkan x64** -- `sd-master-1f84309-bin-win-vulkan-x64.zip`.
+- **CPU x64 (AVX2)** -- `sd-master-1f84309-bin-win-cpu-x64.zip`, the pinned
+  AVX2 build: runtime-dispatched `ggml-cpu-*.dll` backends including
+  `ggml-cpu-haswell.dll` (the AVX2 variant), rather than a separate
+  `-avx2` archive.
+
+Both are from the pinned `master-1218-1f84309` release recorded in
+[phase7-spike.md](evidence/phase7-spike.md), SHA-256 verified fail-closed by
+the same fetch script (a tampered download aborts the script and is
+deleted). Extraction keeps only `sd-cli.exe` and its DLLs — `sd-server.exe`
+is pruned (ADR 0002 D3 ships no listening server). Tauri maps
+`binaries/sd-vulkan` -> `runtimes/sd-vulkan` and `binaries/sd-cpu` ->
+`runtimes/sd-cpu`. The upstream CUDA 12 sd artifacts from the same release
+are reference-only (measured in the spike evidence, ~1 GB combined) and are
+not fetched; they follow the Phase 6 distribution decision above. The Phase
+7 Step 3 supervisor (`image_runtime.rs`, Rust core only, not yet wired to
+IPC) resolves `runtimes/sd-<variant>/sd-cli.exe` bundled resources first,
+then the dev `binaries/sd-<variant>/` layout, probes with `--version`
+(Vulkan, then CPU, respecting the recorded working variant), and spawns
+per-job workers into the Job Object with `CREATE_NO_WINDOW` and the Vulkan
+layer filters from section 1. A slot holding only `.gitkeep` never counts
+as installed.
+
+NSIS installer size delta (measured 2026-12-11 on this branch, two Tauri
+builds of identical code with the CUDA slot empty in both; only the sd
+resources populated in the second): 17,916,252 bytes (17.086 MiB) baseline
+vs 46,851,176 bytes (44.681 MiB) with the sd worker — a delta of
+**+28,934,924 bytes (+27.594 MiB)**. Extracted payload: `sd-vulkan`
+92,404,736 bytes + `sd-cpu` 51,156,480 bytes; combined download zips
+53,169,483 bytes.
+
 ## 3. Runtime acquisition -- binaries are never committed
 
-**Do not commit `llama-server` binaries or model files to git.** This is
+**Do not commit `llama-server`, `sd-cli`, or model files to git.** This is
 enforced via `.gitignore` and review.
 
 Runtime binaries are acquired exclusively through
 `scripts/packaging/fetch-llama-server.ps1`, which:
 
-1. Downloads the pinned release artifacts from the official llama.cpp GitHub
-   release.
+1. Downloads the pinned release artifacts from the official llama.cpp and
+   stable-diffusion.cpp GitHub releases (sd artifacts unless `-SkipSd`;
+   CUDA llama artifacts only with `-IncludeCuda`).
 2. Verifies each artifact against its expected SHA-256 checksum.
 3. **Fails closed on mismatch:** if verification fails, the script exits with
    an error and removes the unverified download. The build must refuse to
@@ -102,7 +140,8 @@ Dev mode uses the same script, or a user-supplied runtime path via Settings.
 - NSIS installs per-machine under `Program Files\Omnira`; runtime/user data
   remains separate under `%LOCALAPPDATA%\Omnira\`.
 - The installer includes: the Omnira executable, both llama-server variants and
-  their DLLs, `THIRD_PARTY_LICENSES`, and LICENSE.
+  their DLLs, the sd-cli Vulkan and CPU variants and their DLLs (Phase 7;
+  see the measured size delta above), `THIRD_PARTY_LICENSES`, and LICENSE.
 - No network access is required at install time or first run. The installer
   uses `webviewInstallMode: skip` and does not download WebView2. **Release
   notes must state that the WebView2 runtime is a prerequisite**; alpha targets

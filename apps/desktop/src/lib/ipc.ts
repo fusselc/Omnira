@@ -21,10 +21,12 @@ export type ErrorCode =
   | "RuntimeFailedToStart"
   | "ModelFileMissing"
   | "ModelFormatInvalid"
+  | "ImageModelUnsupported"
   | "ModelLoadFailed"
   | "InsufficientMemory"
   | "GenerationCancelled"
   | "GenerationFailed"
+  | "OutputWriteFailed"
   | "BackendUnavailable"
   | "UnauthorizedLocalRequest"
   | "UnknownRuntimeError";
@@ -44,6 +46,47 @@ export function isAppError(e: unknown): e is AppError {
     "message" in e &&
     "suggested_action" in e
   );
+}
+
+/**
+ * Image-surface copy mirror (docs/design-principles.md section 3): the
+ * Rust core already words image-path errors for the Create surface
+ * (`AppError::new_for_image` in errors.rs); this map re-applies the same
+ * wording by code at the Create render site, keyed by the existing
+ * taxonomy code, so browser mock-mode errors (which carry generic copy)
+ * read identically. Codes not listed keep the error unchanged, and the
+ * chat surface never calls this helper.
+ */
+const IMAGE_SURFACE_COPY: Partial<Record<ErrorCode, readonly [string, string]>> = {
+  RuntimeMissing: ["The image engine is missing.", "Reinstall Omnira."],
+  RuntimeFailedToStart: [
+    "The image engine could not start.",
+    "Try again; if it keeps failing, check Advanced Diagnostics.",
+  ],
+  ModelFileMissing: [
+    "This model's file has moved or been deleted.",
+    "Move the file back to its original location, or remove the entry.",
+  ],
+  ModelFormatInvalid: [
+    "This file does not look like a valid image model.",
+    "Choose a .safetensors or .gguf image model file.",
+  ],
+  InsufficientMemory: [
+    "There is not enough memory to create this image.",
+    "Close other apps, unload the chat model if it is running, or try a smaller image size.",
+  ],
+  GenerationCancelled: ["Image generation stopped.", "No image was saved."],
+  GenerationFailed: [
+    "The image could not be created.",
+    "Try again; if it keeps failing, check Advanced Diagnostics.",
+  ],
+};
+
+/** Reword an error's friendly copy for the image (Create) surface. */
+export function forImageSurface(error: AppError): AppError {
+  const copy = IMAGE_SURFACE_COPY[error.code];
+  if (!copy) return error;
+  return { ...error, message: copy[0], suggested_action: copy[1] };
 }
 
 /** Normalize any thrown value into an AppError (streaming module ownership,
@@ -120,10 +163,90 @@ export interface ChatEndpoint {
   context_chars_budget: number;
 }
 
+export type ImageRuntimeVariant = "vulkan" | "cpu";
+
+// -- Image provider (Phase 7 Step 5; plumbing only, no screen calls these) --
+
+export type ImageModelFormat = "safetensors" | "gguf";
+export type ImageArchitecture = "sd1" | "sd2" | "sdxl";
+export type ImageModelStatus = "ok" | "missing" | "invalid" | "unsupported";
+
+export interface ImageModelEntry {
+  id: string;
+  name: string;
+  path: string;
+  file_size_bytes: number;
+  format: ImageModelFormat;
+  architecture: ImageArchitecture;
+  last_used_at: string | null;
+  added_at: string;
+  status: ImageModelStatus;
+}
+
+export type ImageStatus = "ok" | "missing";
+
+export interface ImageEntry {
+  id: string;
+  model_id: string | null;
+  prompt: string;
+  negative_prompt: string | null;
+  width: number;
+  height: number;
+  steps: number;
+  cfg_scale: number;
+  seed: number;
+  sampler: string;
+  runtime_variant: string;
+  file_name: string;
+  file_size_bytes: number;
+  duration_ms: number;
+  created_at: string;
+  status: ImageStatus;
+}
+
+/** The only image surface that names a variant (Advanced Diagnostics). */
+export interface ImageRuntimeStatus {
+  /** False only when startup image-storage reconciliation failed. */
+  storage_reconciled: boolean;
+  available: boolean;
+  variant: ImageRuntimeVariant | null;
+  fallback_reason: string | null;
+  last_error: AppError | null;
+}
+
+/**
+ * One `image_generate` request (camelCase per the Rust serde contract).
+ * `jobId` is optional: supplying a UUID lets the caller subscribe to
+ * `image-job:{jobId}` before invoking (the chat-stream pattern); otherwise
+ * the core assigns one and returns it.
+ */
+export interface ImageGenerateRequest {
+  jobId?: string;
+  modelId: string;
+  prompt: string;
+  negativePrompt?: string | null;
+  width: number;
+  height: number;
+  steps: number;
+  cfgScale: number;
+  seed?: number | null;
+  sampler?: string | null;
+}
+
+/** Discriminated union on `kind` for `image-job:{job_id}` events. */
+export type ImageJobEvent =
+  | { kind: "queued" }
+  | { kind: "loading" }
+  | { kind: "progress"; step: number; total: number }
+  | { kind: "completed"; image_id: string }
+  | { kind: "cancelled" }
+  | { kind: "failed"; error: AppError };
+
 export interface Settings {
   theme: string;
   runtime_path_override: string | null;
   preferred_runtime_variant: RuntimeVariant | null;
+  preferred_image_runtime_variant: ImageRuntimeVariant | null;
   onboarding_complete: boolean;
   last_conversation_id: string | null;
 }
@@ -196,4 +319,21 @@ export const ipc = {
   diagnosticsSnapshot: () => invoke<DiagnosticsSnapshot>("diagnostics_snapshot"),
   diagnosticsExport: (includePaths: boolean) =>
     invoke<string>("diagnostics_export", { includePaths }),
+
+  // Images (Phase 7 Step 5 plumbing; no visible screen calls these yet)
+  imageRuntimeStatus: () => invoke<ImageRuntimeStatus>("image_runtime_status"),
+  listImageModels: () => invoke<ImageModelEntry[]>("list_image_models"),
+  addImageModel: (path: string) =>
+    invoke<ImageModelEntry>("add_image_model", { path }),
+  removeImageModel: (id: string) =>
+    invoke<void>("remove_image_model", { id }),
+  renameImageModel: (id: string, name: string) =>
+    invoke<void>("rename_image_model", { id, name }),
+  imageGenerate: (request: ImageGenerateRequest) =>
+    invoke<string>("image_generate", { request }),
+  imageCancel: (jobId: string) => invoke<void>("image_cancel", { jobId }),
+  listImages: () => invoke<ImageEntry[]>("list_images"),
+  imageRead: (id: string) => invoke<string>("image_read", { id }),
+  deleteImage: (id: string) => invoke<void>("delete_image", { id }),
+  clearImages: () => invoke<void>("clear_images"),
 };
