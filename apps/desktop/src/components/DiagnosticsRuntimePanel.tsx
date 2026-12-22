@@ -10,7 +10,7 @@ import {
 import {
   engineSummary,
   fallbackExplanation,
-  prefersCpuFromEarlierLaunch,
+  gpuRetryAction,
   resolveLoadedModel,
   runtimeStateSummary,
   variantBadge,
@@ -39,10 +39,12 @@ export function DiagnosticsRuntimePanel({
     ? fallbackExplanation(runtime.fallback_reason)
     : null;
   const loaded = resolveLoadedModel(runtime.model_id, models);
-  const canRetryVulkan =
-    settings != null && prefersCpuFromEarlierLaunch(settings.preferred_runtime_variant);
+  const gpuRetry =
+    settings != null
+      ? gpuRetryAction(settings.preferred_runtime_variant, runtime.cuda_available)
+      : null;
 
-  const retryVulkan = async () => {
+  const retryGpu = async () => {
     try {
       const stored = await ipc.getSettings();
       const next = { ...stored, preferred_runtime_variant: null };
@@ -86,25 +88,23 @@ export function DiagnosticsRuntimePanel({
         </div>
       )}
 
-      {canRetryVulkan && !resetDone && (
+      {gpuRetry && !resetDone && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-brand-border px-4 py-3">
-          <p className="text-xs text-brand-textMuted">
-            Omnira remembers that CPU worked and starts with it. Retry GPU
-            acceleration the next time a model is loaded.
-          </p>
+          <p className="text-xs text-brand-textMuted">{gpuRetry.description}</p>
           <button
             type="button"
-            onClick={() => void retryVulkan()}
+            onClick={() => void retryGpu()}
             className="shrink-0 rounded-lg border border-brand-border px-3 py-1.5 text-xs font-medium hover:bg-brand-hover"
           >
-            Try GPU acceleration again
+            {gpuRetry.label}
           </button>
         </div>
       )}
       {resetDone && (
         <p className="mt-3 text-xs text-accent-success">
-          Higher-priority GPU variants will be tried first on the next model
-          load. Reload the model from Models or Chat to apply.
+          Automatic GPU selection restored. Higher-priority GPU variants will
+          be tried first on the next model load. Reload the model from
+          Models or Chat to apply.
         </p>
       )}
 

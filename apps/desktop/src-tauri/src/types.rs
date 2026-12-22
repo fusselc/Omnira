@@ -29,6 +29,120 @@ pub struct ModelEntry {
 }
 
 // ---------------------------------------------------------------------------
+// Image models and images (Phase 7 Step 4 storage layer; no IPC yet)
+// ---------------------------------------------------------------------------
+
+/// On-disk format of a registered image model (image-provider.md section 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageModelFormat {
+    Safetensors,
+    Gguf,
+}
+
+impl ImageModelFormat {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            ImageModelFormat::Safetensors => "safetensors",
+            ImageModelFormat::Gguf => "gguf",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Option<Self> {
+        match s {
+            "safetensors" => Some(ImageModelFormat::Safetensors),
+            "gguf" => Some(ImageModelFormat::Gguf),
+            _ => None,
+        }
+    }
+}
+
+/// Architecture of a single-file v1 image model (ADR 0002 D5). Turbo
+/// variants map to their base architecture here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageArchitecture {
+    #[serde(rename = "sd1")]
+    Sd1,
+    #[serde(rename = "sd2")]
+    Sd2,
+    #[serde(rename = "sdxl")]
+    Sdxl,
+}
+
+impl ImageArchitecture {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            ImageArchitecture::Sd1 => "sd1",
+            ImageArchitecture::Sd2 => "sd2",
+            ImageArchitecture::Sdxl => "sdxl",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Option<Self> {
+        match s {
+            "sd1" => Some(ImageArchitecture::Sd1),
+            "sd2" => Some(ImageArchitecture::Sd2),
+            "sdxl" => Some(ImageArchitecture::Sdxl),
+            _ => None,
+        }
+    }
+}
+
+/// Registry status computed at read time, mirroring `ModelStatus` for chat
+/// plus `Unsupported` for a present file whose sniffed architecture is
+/// outside v1 scope (image-provider.md section 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageModelStatus {
+    Ok,
+    Missing,
+    Invalid,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageModelEntry {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub file_size_bytes: u64,
+    pub format: ImageModelFormat,
+    pub architecture: ImageArchitecture,
+    pub last_used_at: Option<String>,
+    pub added_at: String,
+    pub status: ImageModelStatus,
+}
+
+/// Whether a stored image row's PNG file is present on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageStatus {
+    Ok,
+    Missing,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageEntry {
+    pub id: String,
+    pub model_id: Option<String>,
+    pub prompt: String,
+    pub negative_prompt: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub steps: u32,
+    pub cfg_scale: f64,
+    pub seed: i64,
+    pub sampler: String,
+    pub runtime_variant: String,
+    /// Relative to the images directory only; never an absolute path.
+    pub file_name: String,
+    pub file_size_bytes: u64,
+    pub duration_ms: u64,
+    pub created_at: String,
+    pub status: ImageStatus,
+}
+
+// ---------------------------------------------------------------------------
 // Conversations and messages
 // ---------------------------------------------------------------------------
 
@@ -94,6 +208,10 @@ pub struct RuntimeStatus {
     /// starting or running; `None` when nothing is loaded.
     pub engine_label: Option<String>,
     pub variant: Option<RuntimeVariant>,
+    /// Whether CUDA was a candidate for the loaded runtime (binary present
+    /// and NVIDIA GPU detected). Diagnostics only: lets the UI offer a
+    /// "Try CUDA again" reset when Vulkan was recorded after a CUDA failure.
+    pub cuda_available: bool,
     /// Human label for Diagnostics only, e.g. "NVIDIA GPU (Vulkan)" or "CPU".
     pub accelerator_label: Option<String>,
     /// Why the CPU fallback engaged, if it did. Diagnostics only.
@@ -104,6 +222,100 @@ pub struct RuntimeStatus {
     pub port: Option<u16>,
     pub context_size: Option<u64>,
     pub last_error: Option<crate::errors::AppError>,
+}
+
+/// Working image-runtime variant recorded in config. Phase 7 ships only
+/// Vulkan and CPU `sd-cli` variants (ADR 0002 D6); CUDA is deliberately not
+/// a member so a hand-edited `"cuda"` value cannot deserialize into the
+/// image preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageRuntimeVariant {
+    Vulkan,
+    Cpu,
+}
+
+/// Snapshot of the image runtime (`image-provider.md` section 9). This is
+/// the only image IPC surface that names a variant (Advanced Diagnostics
+/// only); job events and image entries never carry process detail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageRuntimeStatus {
+    /// Startup image-storage reconciliation completed this session.
+    /// `false` only when `reconcile_image_storage` failed at startup:
+    /// image commands then reject with `BackendUnavailable`, but this
+    /// status still answers so Diagnostics can show that distinct
+    /// reason instead of a thrown command error. Prompt-free.
+    pub storage_reconciled: bool,
+    /// A variant probed successfully in this app session.
+    pub available: bool,
+    /// The working variant recorded for this session, if any.
+    pub variant: Option<ImageRuntimeVariant>,
+    /// Why the fallback engaged on the last probe failure, if known.
+    pub fallback_reason: Option<String>,
+    /// Last probe failure, normalized; `None` after a successful probe.
+    pub last_error: Option<crate::errors::AppError>,
+}
+
+/// One `image_generate` request as sent by the webview (section 4/9). The
+/// registry `model_id` is resolved to a file path in the Rust core; the
+/// prompt travels only to the worker's private prompt files, never to argv,
+/// logs, or errors. `job_id` is optional: when the client supplies a
+/// canonical UUID it is used as-is (mirroring the client-generated
+/// `chat-stream:{stream_id}` pattern, so the webview can subscribe to
+/// `image-job:{job_id}` before invoking); otherwise the core generates one.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageGenerateIpcRequest {
+    #[serde(default)]
+    pub job_id: Option<String>,
+    pub model_id: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub negative_prompt: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub steps: u32,
+    pub cfg_scale: f64,
+    #[serde(default)]
+    pub seed: Option<i64>,
+    #[serde(default)]
+    pub sampler: Option<String>,
+}
+
+impl std::fmt::Debug for ImageGenerateIpcRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageGenerateIpcRequest")
+            .field("job_id", &self.job_id)
+            .field("model_id", &self.model_id)
+            .field("prompt", &"<redacted>")
+            .field(
+                "negative_prompt",
+                &self.negative_prompt.as_ref().map(|_| "<redacted>"),
+            )
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("steps", &self.steps)
+            .field("cfg_scale", &self.cfg_scale)
+            .field("seed", &self.seed)
+            .field("sampler", &self.sampler)
+            .finish()
+    }
+}
+
+/// Job events on `image-job:{job_id}` (section 9). The supervisor's
+/// `Decoding`/`Saved`/`Complete` events have no contract kind: they are
+/// dropped by the IPC layer, and `completed` is emitted only after the
+/// staged PNG has been finalized into `images\`. Carries no prompt text,
+/// paths, ports, or process detail.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ImageJobIpcEvent {
+    Queued,
+    Loading,
+    Progress { step: u32, total: u32 },
+    Completed { image_id: String },
+    Cancelled,
+    Failed { error: crate::errors::AppError },
 }
 
 /// Connection info the frontend needs for the direct chat path.
@@ -128,6 +340,10 @@ pub struct Settings {
     pub runtime_path_override: Option<String>,
     /// Recorded working runtime variant from a previous run.
     pub preferred_runtime_variant: Option<RuntimeVariant>,
+    /// Recorded working image runtime variant from a previous run.
+    /// Defaulted so settings files written by earlier builds still
+    /// deserialize (the container-level `#[serde(default)]` applies).
+    pub preferred_image_runtime_variant: Option<ImageRuntimeVariant>,
     /// Whether the first-run flow has completed.
     pub onboarding_complete: bool,
     /// Conversation reopened on the next launch. Defaulted so settings files
@@ -142,6 +358,7 @@ impl Default for Settings {
             theme: "dark".to_string(),
             runtime_path_override: None,
             preferred_runtime_variant: None,
+            preferred_image_runtime_variant: None,
             onboarding_complete: false,
             last_conversation_id: None,
         }

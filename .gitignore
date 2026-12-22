@@ -10,7 +10,13 @@ target/
 # Runtime binaries -- NEVER commit llama-server or other runtime binaries.
 # They are fetched by scripts/packaging/fetch-llama-server.ps1 with pinned
 # versions and SHA-256 verification (fails closed on mismatch).
-apps/desktop/src-tauri/binaries/
+# The tracked .gitkeep placeholders keep the Tauri resource directories
+# present on a fresh clone (tauri-build fails when a resource path is
+# missing); fetched binaries themselves stay ignored.
+apps/desktop/src-tauri/binaries/*
+!apps/desktop/src-tauri/binaries/*/
+apps/desktop/src-tauri/binaries/*/*
+!apps/desktop/src-tauri/binaries/*/.gitkeep
 scripts/packaging/.cache/
 THIRD_PARTY_LICENSES.dependencies
 *.exe
@@ -49,3 +55,20 @@ lerna-debug.log*
 *.njsproj
 *.sln
 *.sw?
+
+# Secrets and local data -- SEC-01: never commit credentials, keys, or
+# local runtime sidecar files. The tracked example file stays committable.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+id_rsa*
+*.keystore
+*credentials*
+settings.json
+*.db-wal
+*.db-shm
+*.db-journal

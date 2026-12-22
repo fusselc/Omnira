@@ -112,6 +112,24 @@ npx tsc --noEmit
 powershell -ExecutionPolicy Bypass -File ../../scripts/dev/orphan-check.ps1
 ```
 
+## Optional secret scan before committing
+
+If [gitleaks](https://github.com/gitleaks/gitleaks) is installed (CI pins
+v8.30.1), you can scan staged changes locally before committing. This is
+optional and does not install any git hook automatically:
+
+```powershell
+# Staged changes only (pre-commit style check)
+gitleaks git --staged --redact
+
+# Full history, matching the secret-scan CI job
+gitleaks git --redact .
+```
+
+Always use `--redact` so secret material is never printed. CI runs the
+same full-history scan on every pull request and push to `main`
+(`.github/workflows/secret-scan.yml`) and fails on any finding.
+
 ## Rules that apply to every change
 
 - Never commit `llama-server` binaries, GGUF files, or user data.

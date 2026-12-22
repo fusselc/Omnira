@@ -165,7 +165,12 @@ async fn stream_inner(
         "stream": true,
     });
 
-    let client = reqwest::Client::new();
+    let client = crate::runtime::loopback_http_client().map_err(|e| {
+        AppError::new(
+            ErrorCode::GenerationFailed,
+            Some(format!("http client: {e}")),
+        )
+    })?;
     let resp = client
         .post(format!("{base_url}/v1/chat/completions"))
         .bearer_auth(api_key)
