@@ -7,9 +7,12 @@ use crate::errors::AppError;
 use crate::logging;
 use crate::paths;
 use crate::runtime::RuntimeManager;
-use crate::types::DiagnosticsSnapshot;
+use crate::types::{DiagnosticsSnapshot, ImageRuntimeStatus};
 
-pub fn snapshot(runtime: &RuntimeManager) -> DiagnosticsSnapshot {
+pub fn snapshot(
+    runtime: &RuntimeManager,
+    image_runtime: ImageRuntimeStatus,
+) -> DiagnosticsSnapshot {
     let status = runtime.status();
     DiagnosticsSnapshot {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -18,7 +21,9 @@ pub fn snapshot(runtime: &RuntimeManager) -> DiagnosticsSnapshot {
         data_dir: paths::app_data_root().display().to_string(),
         config_path: paths::settings_path().display().to_string(),
         db_path: paths::db_path().display().to_string(),
+        images_dir: paths::images_dir().display().to_string(),
         log_dir: paths::log_dir().display().to_string(),
+        image_runtime,
         recent_log_lines: logging::recent_lines(200),
     }
 }
@@ -58,10 +63,11 @@ fn redact_line(line: &str) -> String {
 /// When `output_dir` is `None`, writes to `%LOCALAPPDATA%\Omnira\diagnostics\`.
 pub fn export(
     runtime: &RuntimeManager,
+    image_runtime: ImageRuntimeStatus,
     include_paths: bool,
     output_dir: Option<&Path>,
 ) -> Result<String, AppError> {
-    let snap = snapshot(runtime);
+    let snap = snapshot(runtime, image_runtime);
     let mut report = serde_json::to_string_pretty(&snap)
         .expect("DiagnosticsSnapshot is always serializable");
 
@@ -91,6 +97,8 @@ pub fn export(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image_jobs::ImageJobManager;
+    use crate::types::ImageRuntimeVariant;
     use std::path::PathBuf;
 
     struct TempExportDir(PathBuf);
@@ -152,8 +160,9 @@ mod tests {
         let username = windows_profile_username();
         let temp_dir = TempExportDir::new();
         let runtime_mgr = RuntimeManager::default();
-        let path_str =
-            export(&runtime_mgr, false, Some(&temp_dir.0)).expect("export should succeed");
+        let image_runtime = ImageJobManager::new(true).cached_status();
+        let path_str = export(&runtime_mgr, image_runtime, false, Some(&temp_dir.0))
+            .expect("export should succeed");
         let path = Path::new(&path_str);
         assert!(path.is_file());
         assert!(
@@ -166,5 +175,52 @@ mod tests {
             "username {username:?} must be redacted"
         );
         assert!(content.contains("<user>"), "redaction token must be present");
+    }
+
+    #[test]
+    fn export_includes_image_runtime_status_and_redacts_the_images_path() {
+        let temp_dir = TempExportDir::new();
+        let image_runtime = ImageRuntimeStatus {
+            storage_reconciled: true,
+            available: true,
+            variant: Some(ImageRuntimeVariant::Vulkan),
+            fallback_reason: None,
+            last_error: None,
+        };
+        let path = export(
+            &RuntimeManager::default(),
+            image_runtime,
+            false,
+            Some(&temp_dir.0),
+        )
+        .expect("export should succeed");
+        let content = std::fs::read_to_string(path).expect("read export file");
+        let report: serde_json::Value = serde_json::from_str(&content).expect("valid JSON");
+
+        assert_eq!(report["image_runtime"]["variant"], "vulkan");
+        assert_eq!(report["image_runtime"]["available"], true);
+
+        let images_dir = report["images_dir"].as_str().expect("images_dir");
+        assert!(images_dir.ends_with(r"\Omnira\images"), "{images_dir}");
+        assert!(images_dir.contains(r"\<user>\"), "{images_dir}");
+
+        // Image rows (which hold prompts) are never part of the report.
+        fn keys(value: &serde_json::Value, out: &mut Vec<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, child) in map {
+                        out.push(key.clone());
+                        keys(child, out);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    items.iter().for_each(|child| keys(child, out));
+                }
+                _ => {}
+            }
+        }
+        let mut all = Vec::new();
+        keys(&report, &mut all);
+        assert!(all.iter().all(|key| !key.contains("prompt")), "{all:?}");
     }
 }

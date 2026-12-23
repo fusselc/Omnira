@@ -29,7 +29,7 @@ pub struct ModelEntry {
 }
 
 // ---------------------------------------------------------------------------
-// Image models and images (Phase 7 Step 4 storage layer; no IPC yet)
+// Image models and images (docs/image-provider.md sections 7 and 9)
 // ---------------------------------------------------------------------------
 
 /// On-disk format of a registered image model (image-provider.md section 7).
@@ -376,7 +376,10 @@ pub struct DiagnosticsSnapshot {
     pub data_dir: String,
     pub config_path: String,
     pub db_path: String,
+    pub images_dir: String,
     pub log_dir: String,
+    /// Last known image runtime state; building a snapshot never probes.
+    pub image_runtime: ImageRuntimeStatus,
     pub recent_log_lines: Vec<String>,
     pub recent_errors: Vec<crate::errors::AppError>,
 }

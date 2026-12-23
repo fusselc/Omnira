@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useState, type ComponentType } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Sidebar } from "./components/Sidebar";
 import { FirstRun } from "./components/FirstRun";
 import { Chat } from "./pages/Chat";
+import { Create } from "./pages/Create";
 import { Models } from "./pages/Models";
 import { Settings } from "./pages/Settings";
 import { Diagnostics } from "./pages/Diagnostics";
 import { ipc, type RuntimeStatus, type Settings as SettingsType } from "./lib/ipc";
 import { isScreenMounted, type Screen } from "./lib/screens";
-import { createRouteEnabled, isCreateRouteHash } from "./lib/createRoute";
 import { applyTheme } from "./lib/theme";
 
 import { BrandMark } from "./components/BrandMark";
@@ -27,12 +27,7 @@ const stoppedStatus: RuntimeStatus = {
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("chat");
-  // Hidden dev-only Create route (Step 6): hash-selected, no navigation
-  // entry. The screen module is loaded by dynamic import under the
-  // compile-time DEV gate below, so production builds tree-shake it out.
-  const [createRouteActive, setCreateRouteActive] = useState(false);
-  const [CreateScreen, setCreateScreen] =
-    useState<ComponentType | null>(null);
+  const [visited, setVisited] = useState<ReadonlySet<Screen>>(() => new Set());
   const [settings, setSettings] = useState<SettingsType | null>(null);
   const [runtime, setRuntime] = useState<RuntimeStatus>(stoppedStatus);
 
@@ -44,25 +39,10 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    if (!createRouteEnabled) return;
-    const syncRoute = () =>
-      setCreateRouteActive(isCreateRouteHash(window.location.hash));
-    syncRoute();
-    window.addEventListener("hashchange", syncRoute);
-    return () => window.removeEventListener("hashchange", syncRoute);
+  const goTo = useCallback((next: Screen) => {
+    setVisited((seen) => (seen.has(next) ? seen : new Set(seen).add(next)));
+    setScreen(next);
   }, []);
-
-  useEffect(() => {
-    if (!createRouteEnabled || !createRouteActive) return;
-    let live = true;
-    void import("./pages/Create").then((mod) => {
-      if (live) setCreateScreen(() => mod.Create);
-    });
-    return () => {
-      live = false;
-    };
-  }, [createRouteActive]);
 
   useEffect(() => {
     void ipc.getSettings().then(setSettings);
@@ -87,17 +67,6 @@ export default function App() {
     );
   }
 
-  if (createRouteEnabled && createRouteActive && CreateScreen) {
-    const Create = CreateScreen;
-    return (
-      <div className="flex h-full">
-        <main className="min-w-0 flex-1">
-          <Create />
-        </main>
-      </div>
-    );
-  }
-
   if (!settings.onboarding_complete) {
     return (
       <FirstRun
@@ -110,13 +79,14 @@ export default function App() {
   }
 
   const chatVisible = screen === "chat";
+  const createVisible = screen === "create";
 
   return (
     <div className="flex h-full">
-      <Sidebar active={screen} onSelect={setScreen} />
+      <Sidebar active={screen} onSelect={goTo} />
       <main className="min-w-0 flex-1">
         {/* Keep Chat mounted so an in-flight generation survives screen changes. */}
-        {isScreenMounted("chat", screen) && (
+        {isScreenMounted("chat", screen, visited) && (
           <div
             className={chatVisible ? "h-full" : "hidden"}
             aria-hidden={!chatVisible}
@@ -125,18 +95,27 @@ export default function App() {
               visible={chatVisible}
               runtime={runtime}
               refreshRuntime={refreshRuntime}
-              onGoToModels={() => setScreen("models")}
-              onGoToDiagnostics={() => setScreen("diagnostics")}
+              onGoToModels={() => goTo("models")}
+              onGoToDiagnostics={() => goTo("diagnostics")}
             />
           </div>
         )}
-        {isScreenMounted("models", screen) && (
+        {/* Create keeps its job progress and Cancel once it has been opened. */}
+        {isScreenMounted("create", screen, visited) && (
+          <div
+            className={createVisible ? "h-full" : "hidden"}
+            aria-hidden={!createVisible}
+          >
+            <Create visible={createVisible} />
+          </div>
+        )}
+        {isScreenMounted("models", screen, visited) && (
           <Models runtime={runtime} refreshRuntime={refreshRuntime} />
         )}
-        {isScreenMounted("settings", screen) && (
+        {isScreenMounted("settings", screen, visited) && (
           <Settings settings={settings} onSettingsSaved={setSettings} />
         )}
-        {isScreenMounted("diagnostics", screen) && <Diagnostics />}
+        {isScreenMounted("diagnostics", screen, visited) && <Diagnostics />}
       </main>
     </div>
   );

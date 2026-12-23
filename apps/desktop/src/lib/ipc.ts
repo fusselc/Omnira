@@ -78,7 +78,7 @@ const IMAGE_SURFACE_COPY: Partial<Record<ErrorCode, readonly [string, string]>> 
   GenerationCancelled: ["Image generation stopped.", "No image was saved."],
   GenerationFailed: [
     "The image could not be created.",
-    "Try again; if it keeps failing, check Advanced Diagnostics.",
+    "Try again, or choose a smaller image size. If it keeps failing, check Advanced Diagnostics.",
   ],
 };
 
@@ -165,7 +165,7 @@ export interface ChatEndpoint {
 
 export type ImageRuntimeVariant = "vulkan" | "cpu";
 
-// -- Image provider (Phase 7 Step 5; plumbing only, no screen calls these) --
+// -- Image provider (docs/image-provider.md section 9) ---------------------
 
 export type ImageModelFormat = "safetensors" | "gguf";
 export type ImageArchitecture = "sd1" | "sd2" | "sdxl";
@@ -257,7 +257,10 @@ export interface DiagnosticsSnapshot {
   data_dir: string;
   config_path: string;
   db_path: string;
+  images_dir: string;
   log_dir: string;
+  /** Last known image runtime state; reading a snapshot never probes. */
+  image_runtime: ImageRuntimeStatus;
   recent_log_lines: string[];
   recent_errors: AppError[];
 }
@@ -320,7 +323,7 @@ export const ipc = {
   diagnosticsExport: (includePaths: boolean) =>
     invoke<string>("diagnostics_export", { includePaths }),
 
-  // Images (Phase 7 Step 5 plumbing; no visible screen calls these yet)
+  // Images (Create; Advanced Diagnostics reads only imageRuntimeStatus)
   imageRuntimeStatus: () => invoke<ImageRuntimeStatus>("image_runtime_status"),
   listImageModels: () => invoke<ImageModelEntry[]>("list_image_models"),
   addImageModel: (path: string) =>

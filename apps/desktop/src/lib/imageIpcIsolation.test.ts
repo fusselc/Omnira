@@ -1,30 +1,26 @@
 import { describe, expect, it } from "vitest";
 
 /**
- * Steps 5-6 isolation proof: the image IPC plumbing exists in ipc.ts,
- * mock.ts, and imageJob.ts, and the only screen that may call the image
- * commands is the hidden dev-only Create route (pages/Create.tsx) plus
- * its bounds/gate helpers. No other screen/component (or any other
- * source file) may reference the commands. Sources are read via Vite raw
- * imports so the test stays deterministic inside the existing
- * (browser-typed) toolchain.
+ * Image IPC isolation: Create is the only screen that generates, reads, or
+ * deletes images. Advanced Diagnostics may read the image runtime status and
+ * nothing else; Chat, Models, Settings, and every other source file may not
+ * touch the image commands at all. Sources are read via Vite raw imports so
+ * the test stays deterministic inside the existing (browser-typed) toolchain.
  */
 const SOURCES = import.meta.glob<string>(
   ["/src/**/*.ts", "/src/**/*.tsx", "!/src/**/*.test.ts", "!/src/**/*.test.tsx"],
   { query: "?raw", import: "default", eager: true },
 );
 
-const PLUMBING_SUFFIXES = [
+const IMAGE_SOURCES = [
   "lib/ipc.ts",
   "lib/mock.ts",
   "lib/imageJob.ts",
-  // Step 6: the hidden dev-only Create route and its helpers only.
-  "pages/Create.tsx",
   "lib/imageBounds.ts",
-  "lib/createRoute.ts",
+  "pages/Create.tsx",
 ];
 
-const FORBIDDEN_NEEDLES = [
+const IMAGE_NEEDLES = [
   // Command strings (snake_case wire names).
   "image_runtime_status",
   "list_image_models",
@@ -52,16 +48,30 @@ const FORBIDDEN_NEEDLES = [
   "listenImageJob",
 ];
 
-describe("image IPC isolation (only the hidden dev-only Create route calls them)", () => {
-  it("only the plumbing and hidden Create-route files reference the new commands", () => {
+const ALLOWED: Record<string, readonly string[]> = {
+  "pages/Diagnostics.tsx": ["imageRuntimeStatus"],
+};
+
+function sourceEnding(suffix: string): string {
+  const entry = Object.entries(SOURCES).find(([p]) => p.endsWith(suffix));
+  expect(entry, suffix).toBeDefined();
+  return entry![1];
+}
+
+describe("image IPC isolation", () => {
+  it("only Create uses the image commands, plus status in Diagnostics", () => {
     const entries = Object.entries(SOURCES).filter(
-      ([path]) => !PLUMBING_SUFFIXES.some((s) => path.endsWith(s)),
+      ([path]) => !IMAGE_SOURCES.some((s) => path.endsWith(s)),
     );
-    expect(entries.length).toBeGreaterThan(0);
+    for (const screen of ["Chat", "Models", "Settings", "Diagnostics"]) {
+      expect(entries.some(([p]) => p.endsWith(`pages/${screen}.tsx`))).toBe(true);
+    }
     const offenders: string[] = [];
     for (const [path, text] of entries) {
-      for (const needle of FORBIDDEN_NEEDLES) {
-        if (text.includes(needle)) {
+      const allowed =
+        Object.entries(ALLOWED).find(([s]) => path.endsWith(s))?.[1] ?? [];
+      for (const needle of IMAGE_NEEDLES) {
+        if (text.includes(needle) && !allowed.includes(needle)) {
           offenders.push(`${path} contains ${needle}`);
         }
       }
@@ -70,11 +80,7 @@ describe("image IPC isolation (only the hidden dev-only Create route calls them)
   });
 
   it("the plumbing files really do expose the commands", () => {
-    const ipcEntry = Object.entries(SOURCES).find(([p]) =>
-      p.endsWith("lib/ipc.ts"),
-    );
-    expect(ipcEntry).toBeDefined();
-    const ipc = ipcEntry![1];
+    const ipc = sourceEnding("lib/ipc.ts");
     for (const needle of [
       "image_runtime_status",
       "image_generate",
@@ -85,5 +91,30 @@ describe("image IPC isolation (only the hidden dev-only Create route calls them)
     ]) {
       expect(ipc).toContain(needle);
     }
+  });
+});
+
+describe("release and copy boundaries", () => {
+  it("no screen is gated to development builds", () => {
+    const gated = Object.entries(SOURCES)
+      .filter(([, text]) => text.includes("import.meta.env.DEV"))
+      .map(([path]) => path);
+    expect(gated).toEqual([]);
+  });
+
+  it("only Advanced Diagnostics renders the accelerator label", () => {
+    // ipc.ts declares the field; mock.ts and App.tsx only fill it in.
+    const mayMention = [
+      "lib/ipc.ts",
+      "lib/mock.ts",
+      "lib/diagnosticsDisplay.ts",
+      "src/App.tsx",
+      "components/DiagnosticsRuntimePanel.tsx",
+    ];
+    const offenders = Object.entries(SOURCES)
+      .filter(([path]) => !mayMention.some((s) => path.endsWith(s)))
+      .filter(([, text]) => text.includes("accelerator_label"))
+      .map(([path]) => path);
+    expect(offenders).toEqual([]);
   });
 });

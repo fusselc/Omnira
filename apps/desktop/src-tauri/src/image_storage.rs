@@ -3,8 +3,8 @@
 //! (docs/image-provider.md sections 4-8 + 10, docs/phase7-implementation-plan.md
 //! Step 4.)
 //!
-//! This module is Rust-core storage only: no IPC commands, no UI, and no
-//! wiring into generation yet (Step 5 exposes it). Chat registry behaviour
+//! This module is Rust-core storage only: `commands.rs` and
+//! `image_jobs.rs` expose it to the Create screen. Chat registry behaviour
 //! is mirrored, never changed: header sniff before insert, duplicate add
 //! returns the existing row, status computed at read, remove deletes the
 //! registry row only. Jobs remain in-memory only; there is no job table.

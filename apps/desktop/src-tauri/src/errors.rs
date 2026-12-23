@@ -168,7 +168,7 @@ fn friendly_copy_image(code: ErrorCode) -> (&'static str, &'static str) {
         ),
         ErrorCode::GenerationFailed => (
             "The image could not be created.",
-            "Try again; if it keeps failing, check Advanced Diagnostics.",
+            "Try again, or choose a smaller image size. If it keeps failing, check Advanced Diagnostics.",
         ),
         other => friendly_copy(other),
     }
@@ -231,6 +231,12 @@ mod tests {
         // model can be unloaded; with none loaded, a smaller image helps.
         assert!(memory.suggested_action.contains("unload the chat model"));
         assert!(memory.suggested_action.contains("smaller image size"));
+
+        // A device lost mid-generation stays GenerationFailed (it is not
+        // always memory), so its action has to cover the memory case too.
+        let failed = AppError::new_for_image(ErrorCode::GenerationFailed, None);
+        assert!(failed.suggested_action.contains("smaller image size"));
+        assert!(failed.suggested_action.contains("Advanced Diagnostics"));
 
         let format = AppError::new_for_image(ErrorCode::ModelFormatInvalid, None);
         assert!(format.message.contains("image model"));
