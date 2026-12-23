@@ -97,7 +97,25 @@
 2. **Clean-baseline rerun of Items 3 and 16** (and ideally the Item 17 SDXL-alongside number) with the third-party GPU processes closed, to get Tier A durations/VRAM without the resident 2x `llama-server` baseline; Item 3 and Item 16 PASS here under a NOT-clean flag.
 3. **Item 23** at Step 8 (installed NSIS build, no terminal) once Create is un-gated in release builds.
 4. **Item 24:** CLOSED-BY-HARNESS, merged in `d0922ef` (#73); no signed deviation needed for this item.
-5. Decide on F1 wording (DB-stored prompt scope for Item 11), F4 memory-pressure policy, and the F5 typed-memory mapping for the sampling-phase device-lost path (decode-phase mapping already addressed in #70) — each awaiting maintainer decision (see closeout addendum). F2 is manually re-verified and F3 was addressed in #70.
+5. F1, F4, and the F5 sampling-phase mapping: decided 2026-12-23 (see Maintainer decisions below). F2 is manually re-verified and F3 was addressed in #70.
+
+## Maintainer decisions (2026-12-23)
+
+These close the three pending decisions. Earlier dated records, including the
+closeout addendum further down that calls them pending, are left as written.
+
+- **F1 — keep storing prompts in the local database.** The stored prompt is an
+  intentional record. Item 11's "zero token hits" scope now excludes
+  `omnira.db`, `omnira.db-wal`, and `omnira.db-shm` while the image record
+  exists ([runbook](../phase7-step7-runbook.md)). Under that wording the
+  recorded Item 11 counts have no hits in any remaining scope.
+- **F4 — document now, warn later.** The slowdown is documented above (PR
+  #72). An in-app warning is later work; nothing is implemented.
+- **F5 — sampling-phase device-lost is a general generation failure.** This
+  matches current behavior: a device-lost match after sampling starts maps to
+  `GenerationFailed` with no CPU fallback, not `InsufficientMemory`. No code
+  change. F5 stays "partly verified" because the original decode-phase fatal
+  tail is still uncaptured.
 
 ## Restore confirmations (Item 25)
 
