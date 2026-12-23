@@ -504,6 +504,30 @@ impl ImageJobManager {
         }
     }
 
+    /// Last known status for diagnostics snapshots. Never probes: the
+    /// Diagnostics screen polls snapshots, and failed probes are not
+    /// cached, so probing here would spawn `sd-cli` on every poll. A
+    /// runtime nobody has checked yet reads as `available = false` with
+    /// no `last_error`.
+    pub fn cached_status(&self) -> ImageRuntimeStatus {
+        let (storage_reconciled, variant, probe_error) = {
+            let inner = self.lock();
+            (
+                inner.reconciled,
+                inner.probed_variant,
+                inner.last_probe_error.clone(),
+            )
+        };
+        let last_error = self.ensure_reconciled().err().or(probe_error);
+        ImageRuntimeStatus {
+            storage_reconciled,
+            available: variant.is_some(),
+            variant,
+            fallback_reason: last_error.as_ref().and_then(|e| e.detail.clone()),
+            last_error,
+        }
+    }
+
     /// Validate, spawn, and return the job id immediately. Rejections
     /// (active job, runtime unavailable, unknown/missing/unsupported
     /// model, invalid request, Step 6 per-architecture dimension bounds)
@@ -1500,6 +1524,49 @@ mod tests {
         assert_eq!(st3.variant, Some(Cpu));
         assert!(st3.last_error.is_none());
         cleanup(&fx.root);
+    }
+
+    #[tokio::test]
+    async fn cached_status_reports_the_last_probe_without_probing() {
+        let unreconciled = ImageJobManager::new(false).cached_status();
+        assert!(!unreconciled.storage_reconciled);
+        assert!(!unreconciled.available);
+        assert_eq!(
+            unreconciled.last_error.expect("must carry its error").code,
+            ErrorCode::BackendUnavailable
+        );
+
+        let manager = ImageJobManager::new(true);
+        let unchecked = manager.cached_status();
+        assert!(unchecked.storage_reconciled);
+        assert!(!unchecked.available);
+        assert_eq!(unchecked.variant, None);
+        assert!(unchecked.last_error.is_none(), "unchecked is not a failure");
+
+        let failed_calls = Arc::new(AtomicUsize::new(0));
+        manager
+            .status(&probe_err(failed_calls.clone(), ErrorCode::RuntimeMissing))
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            let failed = manager.cached_status();
+            assert!(!failed.available);
+            assert_eq!(
+                failed.last_error.expect("probe error must surface").code,
+                ErrorCode::RuntimeMissing
+            );
+        }
+        assert_eq!(failed_calls.load(Ordering::SeqCst), 1, "reads never probe");
+
+        manager
+            .status(&probe_ok(Arc::new(AtomicUsize::new(0)), Vulkan))
+            .await
+            .unwrap();
+        let working = manager.cached_status();
+        assert!(working.available);
+        assert_eq!(working.variant, Some(Vulkan));
+        assert!(working.last_error.is_none());
+        assert!(working.fallback_reason.is_none());
     }
 
     #[tokio::test]

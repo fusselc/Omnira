@@ -3,6 +3,7 @@ import {
   engineSummary,
   fallbackExplanation,
   gpuRetryAction,
+  imageVariantBadge,
   prefersCpuFromEarlierLaunch,
   variantBadge,
   variantSelectionOrder,
@@ -103,5 +104,45 @@ describe("variantSelectionOrder", () => {
     expect(variantSelectionOrder("cpu", true)).toEqual(["cpu", "cuda", "vulkan"]);
     expect(variantSelectionOrder("cpu", false)).toEqual(["cpu", "vulkan"]);
     expect(variantSelectionOrder(null, true)[0]).toBe("cuda");
+  });
+});
+
+describe("imageVariantBadge", () => {
+  const unchecked = {
+    storage_reconciled: true,
+    available: false,
+    variant: null,
+    fallback_reason: null,
+    last_error: null,
+  };
+
+  it("names the working image variant", () => {
+    const working = { ...unchecked, available: true };
+    expect(imageVariantBadge({ ...working, variant: "vulkan" })).toEqual({
+      label: "GPU acceleration (Vulkan)",
+      tone: "vulkan",
+    });
+    expect(imageVariantBadge({ ...working, variant: "cpu" })).toEqual({
+      label: "CPU mode",
+      tone: "cpu",
+    });
+  });
+
+  it("tells an unchecked image engine apart from an unavailable one", () => {
+    expect(imageVariantBadge(unchecked)).toEqual({
+      label: "Not checked yet",
+      tone: "none",
+    });
+    expect(
+      imageVariantBadge({
+        ...unchecked,
+        last_error: {
+          code: "RuntimeMissing",
+          message: "The image engine is missing.",
+          suggested_action: "Reinstall Omnira.",
+          detail: null,
+        },
+      }),
+    ).toEqual({ label: "Unavailable", tone: "none" });
   });
 });

@@ -30,16 +30,34 @@ function model(overrides: Partial<ImageModelEntry> = {}): ImageModelEntry {
   };
 }
 
-describe("Create (hidden dev-only route)", () => {
+describe("Create", () => {
   it("renders plain-language copy with no runtime variant names", () => {
     const html = renderToStaticMarkup(<Create />);
     expect(html).toContain("Create");
     expect(html).toContain("Running locally");
     expect(html).toContain("Generate");
-    expect(html).not.toMatch(/Vulkan|CUDA/);
-    // The variant must not leak through mock status either (it is
-    // never rendered by this screen).
-    expect(html).not.toContain("GPU accelerated");
+    expect(html).not.toMatch(/Vulkan|CUDA|\bCPU\b|\bGPU\b/i);
+    expect(html).not.toContain("Development preview");
+  });
+
+  it("sets the time expectation before the first image", () => {
+    const html = renderToStaticMarkup(<Create />);
+    expect(html).toContain("from a few seconds to several minutes");
+    expect(html).toContain("when other apps are using a lot of memory");
+  });
+
+  it("keeps sampler, steps, CFG, and seed inside collapsed Advanced options", () => {
+    const html = renderToStaticMarkup(<Create />);
+    const details = html.match(/<details[^>]*>.*?<\/details>/s)?.[0] ?? "";
+    expect(details).toContain("Advanced options");
+    expect(details).not.toMatch(/<details[^>]*\bopen\b/);
+    const outside = html.replace(details, "");
+    for (const label of ["Sampler", "Steps", "CFG scale", "Seed"]) {
+      expect(details).toContain(label);
+      expect(outside).not.toContain(label);
+    }
+    expect(outside).toContain("Width");
+    expect(outside).toContain("Height");
   });
 
   it("labels architectures in plain language exhaustively", () => {
@@ -196,6 +214,19 @@ describe("image-surface error copy (Step 7 Finding F3)", () => {
     expect(surfaced.suggested_action).toContain("unload the chat model");
     // ...and with none loaded, a smaller image size still helps.
     expect(surfaced.suggested_action).toContain("smaller image size");
+  });
+
+  it("suggests a smaller image when generation fails", () => {
+    const surfaced = forImageSurface({
+      code: "GenerationFailed",
+      message: CHAT_COPY.GenerationFailed![0],
+      suggested_action: CHAT_COPY.GenerationFailed![1],
+      detail: null,
+    });
+    expect(surfaced.message).toBe("The image could not be created.");
+    expect(surfaced.suggested_action).toBe(
+      "Try again, or choose a smaller image size. If it keeps failing, check Advanced Diagnostics.",
+    );
   });
 
   it("leaves unmapped codes and chat rendering untouched", () => {

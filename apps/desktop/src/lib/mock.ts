@@ -65,7 +65,7 @@ const stoppedRuntime = (): RuntimeStatus => ({
   last_error: null,
 });
 
-// -- Mock image provider (Phase 7 Step 5 plumbing) -------------------------
+// -- Mock image provider --------------------------------------------------
 
 const imageModels: ImageModelEntry[] = [];
 const mockImages: ImageEntry[] = [];
@@ -264,6 +264,7 @@ export async function mockInvoke(cmd: string, args?: Record<string, unknown>): P
         data_dir: "C:\\Users\\you\\AppData\\Local\\Omnira",
         config_path: "C:\\Users\\you\\AppData\\Local\\Omnira\\config\\settings.json",
         db_path: "C:\\Users\\you\\AppData\\Local\\Omnira\\data\\omnira.db",
+        images_dir: "C:\\Users\\you\\AppData\\Local\\Omnira\\images",
         log_dir: "C:\\Users\\you\\AppData\\Local\\Omnira\\logs",
         recent_log_lines: [
           "2026-07-01 12:00:00.000 [INFO] app.start 0.1.0",
@@ -272,6 +273,7 @@ export async function mockInvoke(cmd: string, args?: Record<string, unknown>): P
           "2026-07-01 12:00:09.410 [INFO] runtime.ready variant=Cpu port=12345",
         ],
         recent_errors: [],
+        image_runtime: imageRuntimeStatus,
       };
       return snap;
     }

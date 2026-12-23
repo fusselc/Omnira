@@ -335,17 +335,22 @@ pub fn chat_abandon_stream(state: State<AppState>, stream_id: String) {
 
 #[tauri::command]
 pub fn diagnostics_snapshot(state: State<AppState>) -> DiagnosticsSnapshot {
-    diagnostics::snapshot(&state.runtime)
+    diagnostics::snapshot(&state.runtime, state.image_jobs.cached_status())
 }
 
 /// Redacted by default; `include_paths = true` is the explicit opt-in.
 #[tauri::command]
 pub fn diagnostics_export(state: State<AppState>, include_paths: bool) -> Result<String, AppError> {
-    diagnostics::export(&state.runtime, include_paths, None)
+    diagnostics::export(
+        &state.runtime,
+        state.image_jobs.cached_status(),
+        include_paths,
+        None,
+    )
 }
 
 // ---------------------------------------------------------------------------
-// Images (Phase 7 Step 5; registered but called by no visible screen yet)
+// Images (Create; Advanced Diagnostics reads only `image_runtime_status`)
 // ---------------------------------------------------------------------------
 //
 // Thin wrappers over `ImageJobManager` + the Step 4 storage functions. The
