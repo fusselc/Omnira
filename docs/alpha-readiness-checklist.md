@@ -94,12 +94,12 @@ Use this ordered workflow for each internal or public alpha candidate. Record
 evidence in the sections below before tagging or publishing installers.
 
 1. **Confirm scope**
-   - Confirm the release remains Windows-first local GGUF chat through managed
-     `llama-server`.
-   - Confirm no image generation, voice, RAG, agents, workflows, video, music,
-     ONNX, CUDA, plugins, model downloads, cloud calls, telemetry, or
-     architecture changes are included unless a separate milestone explicitly
-     approves them.
+   - Confirm the release contains only what
+     [capability-map.md](capability-map.md) lists as Shipped: local GGUF chat
+     (including Phase 6 CUDA support) and local image generation (Phase 7).
+   - Confirm no voice, RAG, agents, workflows, video, music, ONNX, plugins,
+     model downloads, cloud calls, telemetry, or architecture changes are
+     included unless a separate milestone explicitly approves them.
 
 2. **Start from a clean repository**
    - Run `git status --short --branch`.

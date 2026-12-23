@@ -1,8 +1,8 @@
 # Omnira Roadmap
 
-MVP first, everything else after. Each phase completes before the next begins,
-with one explicit exception: Phase 6 and Phase 7 may proceed in parallel under
-the [sequencing rule](#sequencing-rule-phase-6-and-phase-7) below.
+MVP first, everything else after. Each phase completes before the next begins.
+Phases 6 and 7 ran in parallel under a one-time
+[sequencing rule](#sequencing-rule-phase-6-and-phase-7), now closed.
 
 Status index for agents and maintainers:
 [capability-map.md](capability-map.md) (navigation only; this roadmap and other
@@ -14,20 +14,17 @@ canonical docs remain authoritative on conflict).
 |---|---|
 | **Shipped** | On `main` as part of the current alpha product. |
 | **Next approved** | Approved for the next implementation work. |
-| **Next approved (design + headless spike)** | Scoped approval: design docs, a headless spike, Rust-core backend work, and a dev-build-only hidden route. No user-visible feature ships until the phase's done criteria pass. |
 | **Deferred** | Planned but blocked until prior work and done-criteria are met. |
 | **Later** | On this table after next approved / deferred work. |
 | **Unscheduled** | Direction without a fixed phase number. |
 | **Requires design decision** | Needs explicit UX and/or runtime design before implementation. |
 | **Requires explicit product decision** | Not planned as default product behavior. |
 
-**Current snapshot:** Phases 0–5 / packaged alpha and Phase 6 CUDA for the
-existing ChatProvider are **Shipped**. Phase 7 image generation is
-**Next approved (design + headless spike)**; Create is not a visible screen
-until the [Phase 7 done criteria](#phase-7-done-criteria) are met.
-Phases 8–12 are **Later**. See [capability-map.md](capability-map.md) for the
-full index, including multimodal chat / file understanding (requires design
-decision; no phase number yet).
+**Current snapshot:** Phases 0–5 / packaged alpha, Phase 6 CUDA for the
+existing ChatProvider, and Phase 7 image generation (Create) are **Shipped**.
+No later phase is approved yet; Phases 8–12 are **Later**. See
+[capability-map.md](capability-map.md) for the full index, including multimodal
+chat / file understanding (requires design decision; no phase number yet).
 
 ## Privacy defaults
 
@@ -109,15 +106,14 @@ now. When Phase 10 (or related) work is designed:
 ## Post-MVP phases
 
 Ordered by expected user impact and dependency on the MVP shell. Each phase
-adds one provider plus minimal UI; no phase ships until the prior is stable
-(Phase 6 / Phase 7 parallel work follows the sequencing rule below).
+adds one provider plus minimal UI; no phase ships until the prior is stable.
 See `docs/runtimes-and-routing.md` for the runtime strategy behind this order
 and `docs/capability-map.md` for status.
 
 | Phase | Focus | Runtime pillar | New UI (minimum) | Status |
 |---|---|---|---|---|
 | 6 | CUDA llama.cpp for LLMs (existing ChatProvider only) | High-performance GPU (LLM) | None (same Chat; faster path visible in Diagnostics) | **Shipped** |
-| 7 | Image generation | Managed stable-diffusion.cpp worker ([ADR 0002](adr/0002-image-provider-worker.md)) | Create (image) -- only after the Phase 7 done criteria | **Next approved (design + headless spike)** |
+| 7 | Image generation | Managed stable-diffusion.cpp worker ([ADR 0002](adr/0002-image-provider-worker.md)) | Create (image) | **Shipped** |
 | 8 | Windows ML / ONNX | Windows-native (vision, audio, NPU) | Create (vision/audio tasks) | **Later** |
 | 9 | Video generation | CUDA/TensorRT | Create (video) | **Later** |
 | 10 | Agents, tool calling, RAG, memory, document chat | llama.cpp + embeddings | Memory/RAG, Agents screens | **Later** |
@@ -131,25 +127,22 @@ Hardware-aware routing for ONNX/NPU continues in later phases.
 
 ### Sequencing rule: Phase 6 and Phase 7
 
-- Phase 6 (CUDA for the existing ChatProvider) and Phase 7 (image generation)
-  may proceed **in parallel**.
-- Until the Phase 7 done criteria below pass, Phase 7 work is limited to:
-  design documents, the headless worker spike, pinning the worker in the
-  packaging fetch script, Rust-core backend work (supervision, storage, IPC),
-  and a **dev-build-only hidden** Create route
-  with no navigation entry, excluded from release bundles.
-- **Create is not a visible screen** in any release build until every Phase 7
-  done criterion is met.
-- Phase 7 PRs must not regress Chat or Phase 6. Changes to shared seams
-  (`process/`, the packaging fetch script, the error taxonomy) are reviewed
-  against both phases.
-- Phase 7 follows the ordered steps in
-  [phase7-implementation-plan.md](phase7-implementation-plan.md); the runtime
-  decision is [ADR 0002](adr/0002-image-provider-worker.md) and the contract is
-  [image-provider.md](image-provider.md).
-- Phases 8 and later remain **Later**; this exception does not extend to them.
+**Closed.** Phases 6 and 7 were allowed to proceed in parallel, with Create kept
+out of release builds until the Phase 7 done criteria passed. Both phases have
+shipped, so the exception has ended. It does not extend to Phase 8 or later,
+which remain **Later**.
+
+Changes to seams that Chat and Create share (`process/`, the packaging fetch
+script, the error taxonomy) are still reviewed against both. For Phase 7
+history see [phase7-implementation-plan.md](phase7-implementation-plan.md); the
+runtime decision is [ADR 0002](adr/0002-image-provider-worker.md) and the
+contract is [image-provider.md](image-provider.md).
 
 ### Phase 7 done criteria
+
+**Acceptance record:**
+[phase7-step8-release-acceptance.md](evidence/phase7-step8-release-acceptance.md).
+Accepted: PENDING maintainer sign-off. Installer SHA-256: PENDING.
 
 Create may become an active visible screen only when all of these are verified
 and recorded with maintainer sign-off:

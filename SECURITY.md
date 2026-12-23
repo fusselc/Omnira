@@ -2,18 +2,19 @@
 
 ## Core Security Principles
 
-Omnira is a local-first, privacy-preserving desktop app. For MVP (Windows local
-GGUF chat), the security posture rests on these rules:
+Omnira is a local-first, privacy-preserving desktop app. For the shipped scope
+(Windows local GGUF chat and local image generation), the security posture rests
+on these rules:
 
 - **No required cloud dependency:** Essential functionality runs on your machine.
 - **No telemetry by default:** We do not track user activity, prompts, or usage.
 - **No default external network calls:** Model inference and app data stay offline
   unless a future, explicitly user-enabled feature requires otherwise.
-- **Local data retention:** Conversations, settings, logs, and model references
-  stay under `%LOCALAPPDATA%\Omnira\` (see `docs/data-ownership-and-storage.md`).
+- **Local data retention:** Conversations, generated images, settings, logs, and
+  model references stay under `%LOCALAPPDATA%\Omnira\` (see `docs/data-ownership-and-storage.md`).
 - **Process and storage boundaries:** Tauri IPC is typed and minimal; `llama-server`
-  is loopback-only and protected by a per-session API key; the webview uses a
-  strict CSP. Details live in `docs/local-security-boundary.md`.
+  is loopback-only and protected by a per-session API key; the image worker
+  opens no socket; the webview uses a strict CSP. Details live in `docs/local-security-boundary.md`.
 
 ---
 
@@ -77,13 +78,14 @@ These are good-faith targets for a small project; complex issues may take longer
   configuration, CSP bypass, or injection that lets the webview run non-first-party
   code or exfiltrate the session API key.
 - **Model / runtime parsing:** memory safety or unexpected-code-execution issues
-  when loading or serving local GGUF models via the bundled llama.cpp runtime.
+  when loading or serving local GGUF models via the bundled llama.cpp runtime, or
+  local image models via the bundled stable-diffusion.cpp worker.
 - **Local data exposure:** path traversal, privilege issues, or unintended
-  disclosure of conversation data, settings, or session secrets from Omnira's
+  disclosure of conversation data, image prompts, generated images, settings, or session secrets from Omnira's
   local storage or IPC surface.
 - **Dependencies and supply chain:** high/critical issues in core dependencies,
   or tampering with release artifacts / the packaging pipeline (including
-  checksum verification of pinned `llama-server` binaries).
+  checksum verification of pinned `llama-server` and `sd-cli` binaries).
 - **Logging privacy:** prompts or responses appearing in default local logs or
   redacted diagnostics exports.
 

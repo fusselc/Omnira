@@ -1,7 +1,7 @@
 # Data Ownership and Storage
 
-Omnira makes data ownership obvious: conversations, settings, model references,
-logs, and diagnostics stay on the user's device by default, in locations the
+Omnira makes data ownership obvious: conversations, generated images, settings,
+model references, logs, and diagnostics stay on the user's device by default, in locations the
 Settings screen displays plainly.
 
 ## 1. Data locations (Windows)
@@ -12,17 +12,15 @@ Everything lives under `%LOCALAPPDATA%\Omnira\`:
 |---|---|---|
 | `config\settings.json` | User preferences | Human-readable JSON |
 | `data\omnira.db` | Structured state | SQLite |
+| `images\` | Generated images, one PNG each | PNG, no embedded prompt |
+| `images\.staging\` | In-progress image output, emptied at startup | Temporary |
 | `logs\` | Local, prompt-free logs | Rotated text files |
 | `diagnostics\` | Optional export reports | JSON |
 
-**Phase 7 storage layer (Step 4, Rust core only -- no shipped feature, no
-Create UI):** generated images under `images\`, a per-job
-`images\.staging\<job_id>\` directory, and `image_models` / `images` tables in
-`data\omnira.db` (created with `CREATE TABLE IF NOT EXISTS`, so opening an
-existing database adds them without touching chat rows). Image model files
-are referenced in place like GGUF files. The Create screen is **not shipped**
-and stays hidden until every Phase 7 done criterion passes; see
-[image-provider.md](image-provider.md) sections 6-8.
+The `image_models` and `images` tables in `data\omnira.db` are created with
+`CREATE TABLE IF NOT EXISTS`, so opening a database from an earlier version adds
+them without touching chat rows. Image model files are referenced in place like
+GGUF files. See [image-provider.md](image-provider.md) sections 6-8.
 
 `%LOCALAPPDATA%` (not `%APPDATA%`) is deliberate: a local-first app with a
 SQLite database should not ride along with roaming profile sync.
@@ -39,14 +37,15 @@ SQLite database should not ride along with roaming profile sync.
   status (`complete`, `interrupted`).
 - **models** -- registry entries: id, friendly name, absolute file path, file
   size, GGUF metadata (trained context length), last-used timestamp, status.
-- **image_models** -- Phase 7 registry entries (separate from chat `models`):
+- **image_models** -- image model registry entries (separate from chat `models`):
   id, display name, absolute in-place path (`UNIQUE`), file size, format
   (`safetensors` / `gguf`), architecture (`sd1` / `sd2` / `sdxl`), added and
   last-used timestamps. Validated by header sniffing at add time; status
   (ok / missing / invalid / unsupported) is computed at read.
 - **images** -- generated-image metadata: id, originating image-model id
   (**no foreign key**, so removing an image model keeps its images), prompt
-  and negative prompt (SQLite only -- never written into the PNG), dimensions,
+  and negative prompt (SQLite only -- never written into the PNG, logs, or
+  diagnostics exports; Settings discloses this), dimensions,
   steps, cfg scale, seed, sampler, runtime variant, the PNG `file_name`
   (relative to `images\` only), file size, duration, created timestamp. Jobs
   are in-memory only; there is no persisted job table.
@@ -78,7 +77,7 @@ SQLite database should not ride along with roaming profile sync.
 
 - Theme preference
 - Advanced runtime preferences (custom runtime path override, recorded working
-  runtime variant)
+  chat and image runtime variants)
 - Onboarding complete flag
 - Session continuity: the conversation id to reopen on next launch, cleared
   automatically when that conversation is deleted
@@ -111,15 +110,13 @@ metadata (timings, token counts). Never prompt or response content. See
 - Delete a single conversation.
 - Clear all conversations.
 - Remove a model registry entry (file untouched).
-- Phase 7 storage layer (Step 4): delete an image removes its row, then its
+- Images: delete an image removes its row, then its
   file (a failed file delete leaves the file for startup reconciliation and
   does not fail the delete); clear-all-images does the same per row, then
   removes remaining regular files under `images\`, and is refused while an
-  image job is active (enforced by the Step 5 IPC layer passing that state
-  into the storage function); removing an image model removes only its
+  image job is active; removing an image model removes only its
   registry row -- the model file and its generated images are kept. Startup
-  reconciliation (storage function added in Step 4, called at startup from
-  Step 5) purges `images\.staging\`, deletes row-less files in `images\`,
+  reconciliation purges `images\.staging\`, deletes row-less files in `images\`,
   reports rows with missing files without dropping them, and sweeps stale
   `omnira-image-prompt-<uuid>` temp directories older than process start.
   Paths are validated to stay inside `images\`; symlinks/reparse points are
@@ -129,7 +126,7 @@ metadata (timings, token counts). Never prompt or response content. See
 ## 7. Diagnostics export
 
 The Advanced Diagnostics screen offers a diagnostic export (a JSON report)
-containing runtime status, recent logs, and configuration. By default the export is
+containing chat and image runtime status, recent logs, and data locations. By default the export is
 **redacted**: user account names in paths, model file paths, and any content
 fields are masked. Full unredacted export requires an explicit opt-in at
 export time.

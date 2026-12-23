@@ -4,9 +4,10 @@ This file is the canonical repository-wide instruction source for coding agents 
 
 ## Project Scope
 
-- Shipped scope on `main` is Windows-first local GGUF chat only (Vulkan/CPU
-  managed `llama-server`), plus model registry, local persistence, Settings, and
-  Advanced Diagnostics.
+- Shipped scope on `main` is Windows-first local GGUF chat (CUDA/Vulkan/CPU
+  managed `llama-server`) and local text-to-image generation (Vulkan/CPU
+  `sd-cli`), plus model registry, local persistence, Settings, and Advanced
+  Diagnostics.
 - The runtime stack is Tauri 2, React, TypeScript, Tailwind CSS, and a Rust core.
 - The Rust core owns process supervision, SQLite persistence, config, and typed IPC.
 - Do not add a Python runtime, FastAPI orchestrator, PyInstaller pipeline, or `backend/` directory. See `docs/adr/0001-rust-tauri-core-orchestrator.md`.
@@ -24,24 +25,14 @@ Before starting post-alpha work, read:
 The capability map is an index only. If it conflicts with ADRs, provider
 contracts, privacy rules, packaging docs, or the roadmap, those documents win.
 
-**Next approved engineering:** Phase 6 CUDA acceleration for the existing
-ChatProvider only, and, in parallel, Phase 7 image generation **design +
-headless spike** (status: Next approved (design + headless spike)). Phase 7
-work follows the ordered steps in
-[docs/phase7-implementation-plan.md](docs/phase7-implementation-plan.md), the
-runtime decision in
-[docs/adr/0002-image-provider-worker.md](docs/adr/0002-image-provider-worker.md),
-the contract in [docs/image-provider.md](docs/image-provider.md), and the
-sequencing rule in [docs/roadmap.md](docs/roadmap.md).
+**Phases 6 and 7 are shipped.** No later phase is approved. Do not implement or
+expose Phase 8+ work. Changes to Create follow the contract in
+[docs/image-provider.md](docs/image-provider.md) and the runtime decision in
+[docs/adr/0002-image-provider-worker.md](docs/adr/0002-image-provider-worker.md).
 
-**Do not expose Create UI** in any release build until every Phase 7 done
-criterion in [docs/roadmap.md](docs/roadmap.md) passes. Until then the only
-allowed Create UI is a dev-build-only hidden route (no navigation entry,
-excluded from release bundles). Do not implement or expose Phase 8+ work.
-
-**Do not** claim or ship as current features: image generation, Create screen,
-multimodal chat / file understanding, document chat, RAG, agents, voice, video,
-music, plugins, web search, model downloading, or cloud capabilities.
+**Do not** claim or ship as current features: multimodal chat / file
+understanding, document chat, RAG, agents, voice, video, music, plugins, web
+search, model downloading, or cloud capabilities.
 
 **Do not** silently extend the current text `ChatProvider` with attachments or
 multimodal understanding. That capability requires an explicit design decision
@@ -55,19 +46,19 @@ multimodal understanding. That capability requires an explicit design decision
 - Models are referenced in place by default.
 - `llama-server` must be loopback-only and protected by a per-session API key.
 - Do not commit stable-diffusion.cpp binaries or image model files.
-- The Phase 7 image worker runs per job with no listening socket; any future
+- The image worker (`sd-cli`) runs per job with no listening socket; any future
   server mode must be loopback-only with a per-session API key (ADR 0002 D3).
 - No silent downloads of runtimes or models.
 
 ## UI And Product Rules
 
-- Active screens on `main`: Chat, Models, Settings, and Advanced Diagnostics only.
+- Active screens on `main`: Chat, Create, Models, Settings, and Advanced
+  Diagnostics only.
 - Keep deferred and later features out of the active UI until their phase is
-  complete by its documented criteria (Phase 7 Create stays hidden until the
-  Phase 7 done criteria pass).
+  complete by its documented criteria.
 - Main UI copy should say "Running locally", not "GPU accelerated".
-- Advanced Diagnostics may name runtime variants such as Vulkan or CPU today;
-  CUDA only after Phase 6 lands on `main`.
+- Advanced Diagnostics may name runtime variants (CUDA, Vulkan, or CPU). Create
+  never names one.
 
 ## Agent / tool safety (future guardrail only)
 

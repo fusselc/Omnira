@@ -17,8 +17,9 @@ requirement, not a slogan.
 
 ## Where your data lives
 
-Everything is on your machine under `%LOCALAPPDATA%\Omnira\`: conversations and
-model registry in a local SQLite database, preferences in a readable JSON file,
+Everything is on your machine under `%LOCALAPPDATA%\Omnira\`: conversations,
+image prompts, and model registries in a local SQLite database, generated images
+in the `images` folder, preferences in a readable JSON file,
 and local log files. The Settings screen shows these locations. See
 `docs/data-ownership-and-storage.md`.
 
@@ -26,9 +27,11 @@ Your model files are never copied, moved, or modified. Omnira references them
 where they already are, and removing a model from Omnira never deletes the
 file.
 
-Phase 7 image storage (Step 4; the Create feature itself is not shipped):
-finished images will live under `%LOCALAPPDATA%\Omnira\images\` with their
-generation prompts kept only in the local SQLite database. Before an image
+Images you make in Create live under `%LOCALAPPDATA%\Omnira\images\`. The prompt
+and negative prompt for each image are kept in the local SQLite database, and
+Settings says so. Deleting an image removes its file and its database row. As
+with any SQLite database, the deleted text can remain in unused parts of the
+file until that space is reused. Before an image
 leaves its per-job staging directory, Omnira strips PNG text/metadata chunks,
 so a shared or copied image file carries no prompt. Local logs record only
 error codes, counts, sizes, and timings for image storage -- never prompts,

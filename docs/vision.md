@@ -49,7 +49,7 @@ architecture underneath.
 - **Power users and developers:** people who want a clean native desktop app for
   local models, with real diagnostics available when they ask for them.
 
-## 5. Long-term direction (documented, not built)
+## 5. Long-term direction (mostly documented, not built)
 
 The long-term goal is a unified local AI workstation: chat, model management,
 image generation, voice, memory/RAG, agents, workflows, video, music, and
@@ -65,12 +65,10 @@ Phase 8 computer-vision tasks, and **not** RAG. It has no fixed phase until a
 design decision exists; do not treat it as shipped or as a silent Chat
 extension.
 
-The shipped product is intentionally narrow: local GGUF chat only (Vulkan/CPU).
-Public messaging must always separate current shipped status from long-term
-vision. Phase 6 CUDA for ChatProvider is next approved; Phase 7 image
-generation is approved for design and a headless spike in parallel, and Create
-stays hidden until the Phase 7 done criteria in [roadmap.md](roadmap.md) are
-met.
+The shipped product is intentionally narrow: local GGUF chat (CUDA/Vulkan/CPU)
+and local text-to-image generation in Create (Vulkan/CPU). Public messaging must
+always separate current shipped status from long-term vision. No phase after
+Phase 7 is approved yet; see [roadmap.md](roadmap.md).
 
 ## 6. Non-goals
 

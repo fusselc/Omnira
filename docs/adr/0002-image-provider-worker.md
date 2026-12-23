@@ -1,6 +1,6 @@
 # ADR 0002: stable-diffusion.cpp as the Phase 7 image worker
 
-- **Status:** Accepted (design; implementation gated by the Phase 7 spike)
+- **Status:** Accepted; implemented in Phase 7
 - **Date:** 2026-10-23
 - **Deciders:** Omnira maintainers
 

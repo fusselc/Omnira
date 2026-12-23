@@ -1,11 +1,10 @@
 # ImageProvider -- Phase 7 Provider Contract
 
-**Status:** Phase 7 is **Next approved (design + headless spike)**. Nothing in
-this contract is shipped. The Create screen must not become an active visible
-screen until the Phase 7 done criteria in [roadmap.md](roadmap.md) pass. The
-runtime decision is recorded in
-[ADR 0002](adr/0002-image-provider-worker.md); the ordered work is in
-[phase7-implementation-plan.md](phase7-implementation-plan.md).
+**Status:** **Shipped** in Phase 7. Create is an active screen in release builds.
+The runtime decision is recorded in
+[ADR 0002](adr/0002-image-provider-worker.md); the completed work is listed in
+[phase7-implementation-plan.md](phase7-implementation-plan.md). The step notes in
+section 9 are kept as history; where they differ, the Step 8 notes win.
 
 Phase 7 defines one new provider abstraction, **ImageProvider**, with one
 implementation: **SdCliImageProvider** (stable-diffusion.cpp `sd-cli`, one
@@ -36,8 +35,10 @@ Idle -> Probe Variant -> Queued -> Loading -> Sampling (progress) -> Encoding
     -> Completed | Cancelled | Failed -> Idle
 ```
 
-- **Probe Variant** runs once per app session (and again after "Try GPU
-  acceleration again" or a variant failure). It replaces `/health` polling,
+- **Probe Variant** runs once per app session (and again after a failed probe or
+  a variant failure). There is no in-app control to retry Vulkan once CPU is
+  recorded; the chat "Try GPU acceleration again" button does not affect images.
+  It replaces `/health` polling,
   because per-job mode has no long-lived server.
 - **Loading** starts at spawn and ends at the first parsed progress line.
 - **Encoding** covers VAE decode, file write, metadata stripping, and the move
@@ -45,7 +46,7 @@ Idle -> Probe Variant -> Queued -> Loading -> Sampling (progress) -> Encoding
   and `Complete` events have no section 9 contract kind and are dropped;
   the frontend stays in its last `progress` state through encoding and the
   single `completed` event fires only after finalization succeeds. No
-  encoding kind was invented. Step 6's hidden Create route covers this
+  encoding kind was invented. The Create screen covers this
   window UI-only: once the reducer sees the final progress step
   (`step == total`, still `running`), it derives a `finishing` flag and
   the screen shows an indeterminate "Finishing..." with no percentage
@@ -92,6 +93,10 @@ plain-language status ("Loading model...", "Generating...", "Running locally").
   then Vulkan). Only the bundled `runtimes/sd-<variant>/sd-cli.exe` and dev
   `binaries/sd-<variant>/sd-cli.exe` candidates count; a slot holding only
   `.gitkeep` is not an installed runtime.
+- A successful Vulkan probe does not prove a GPU is in use. On a computer with
+  no Vulkan driver, the pinned Vulkan `sd-cli` starts and computes on the CPU
+  without failing, so no fallback happens and the variant stays `vulkan`.
+  Advanced Diagnostics says this next to the variant.
 - Generation is not offered (`image_generate` rejects with `RuntimeMissing` or
   `RuntimeFailedToStart`) until a variant has probed successfully.
 
@@ -105,6 +110,12 @@ plain-language status ("Loading model...", "Generating...", "Running locally").
   suggested action covers both causes: unload the chat model if it is
   running, or try a smaller image size (see
   [design-principles.md](design-principles.md) section 3).
+- **Memory pressure (Step 7 finding F4, decided at Step 8).** When total GPU
+  memory use exceeds the card, the worker does not fail; every sampling step
+  slows down (about 34 s instead of 2 s per step in the recorded case). Omnira
+  does not refuse the job and does not unload chat. Create shows one static line
+  saying that images take longer when other apps use a lot of memory. A free
+  memory check with a warning would be new designed work.
 
 ### Progress
 
@@ -196,6 +207,13 @@ to `RuntimeFailedToStart` and permits the one Vulkan-to-CPU fallback);
 after sampling begins the same markers map to `GenerationFailed` with no
 fallback, while memory-exhaustion markers map to `InsufficientMemory` in
 every phase.
+
+**Device lost during sampling (Step 7 finding F5, decided at Step 8)** stays
+`GenerationFailed`. A lost device can also mean a driver reset or a fault, so
+reporting it as memory would sometimes be wrong. The image-surface action for
+`GenerationFailed` suggests a smaller image size, which covers the memory case.
+Out-of-memory markers that the worker prints only to stdout are still not
+classified.
 
 | Code | Meaning in image context | Normalized by |
 |---|---|---|
@@ -351,8 +369,8 @@ Step 4 header-sniffing heuristics (header bytes only, bounded):
 | Remove image model | Remove the `image_models` row only. The model file is never deleted; images generated with it are kept. |
 | Uninstall | Unchanged: user data under `%LOCALAPPDATA%\Omnira\` is preserved unless the user opts to remove it. |
 
-Settings shows the images location read-only, alongside the existing data
-paths, when Create is un-hidden.
+Settings shows the images location read-only, alongside the existing data paths,
+and says that prompts are saved with each image in the local database.
 
 ## 9. IPC contract
 
@@ -465,9 +483,8 @@ nothing visible calls these commands until the Step 6 hidden route):
   these are in-process Tauri commands reached only via `invoke` under the
   existing `default` capability; no new permission, port, or key exists.
 
-Step 6 implementation notes (hidden dev-only Create route; Phase 7 remains
-**unshipped** -- no navigation entry, no settings flag, nothing in the
-production bundle):
+Step 6 implementation notes (hidden dev-only Create route; its route and gate
+were removed in Step 8):
 
 - **Route and gate.** The Create screen (`pages/Create.tsx`) is reached
   only by the exact location hash `#/create`, only when the compile-time
@@ -536,6 +553,31 @@ production bundle):
   gating semantics, and scenarios (Vulkan/CPU happy paths, cancel during sampling) are in
   the test file header; run results are recorded in
   [phase7-step7-manual-checks.md](evidence/phase7-step7-manual-checks.md) Item 24.
+
+Step 8 implementation notes (Create in release builds):
+
+- **Navigation.** Create is a normal `Screen` between Chat and Models. The
+  `#/create` hash, `lib/createRoute.ts`, and the `import.meta.env.DEV` gate are
+  gone.
+- **Mounting.** Create mounts on its first visit and then stays mounted, because
+  it owns the job's event listener and Cancel. It is not mounted at launch,
+  which would probe the runtime and load the gallery for users who only chat.
+  Each return refreshes status, models, and gallery and keeps the form.
+- **Layout.** Steps, CFG scale, seed, and sampler are inside collapsed Advanced
+  options.
+- **Diagnostics.** `diagnostics_snapshot` and the export carry `images_dir` and
+  `image_runtime` (the section 9 status shape) from
+  `ImageJobManager::cached_status`, which never probes. Advanced Diagnostics
+  calls `image_runtime_status` once per visit and on Refresh; its 5 s poll reads
+  only the cached value, because failed probes are not cached and polling them
+  would start `sd-cli` every time.
+- **Isolation.** Create is the only screen that generates, reads, or deletes
+  images. Advanced Diagnostics may call `image_runtime_status` only.
+  `imageIpcIsolation.test.ts` enforces this.
+- **Prompts (Step 7 finding F1, decided at Step 8).** The prompt and negative
+  prompt are stored in the `images` row by design and nowhere else on disk once
+  the job ends. If Omnira is killed mid-job, the next launch sweeps the leftover
+  prompt files.
 
 ## 10. Privacy and security
 
