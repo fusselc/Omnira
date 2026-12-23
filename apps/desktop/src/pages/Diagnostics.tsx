@@ -9,6 +9,7 @@ import {
 } from "../lib/ipc";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { DiagnosticsRuntimePanel } from "../components/DiagnosticsRuntimePanel";
+import { DiagnosticsImagePanel } from "../components/DiagnosticsImagePanel";
 import { DiagnosticsLocalApiPanel } from "../components/DiagnosticsLocalApiPanel";
 
 /**
@@ -32,11 +33,24 @@ export function Diagnostics() {
     }
   }, []);
 
+  // Checking the image engine can start `sd-cli`, and a failed check is not
+  // cached, so it runs once per visit or Refresh. The poll only reads the
+  // last known result from the snapshot.
+  const checkImageRuntime = useCallback(async () => {
+    try {
+      await ipc.imageRuntimeStatus();
+      await refresh();
+    } catch (e) {
+      setError(toAppError(e));
+    }
+  }, [refresh]);
+
   useEffect(() => {
     void refresh();
+    void checkImageRuntime();
     const t = setInterval(() => void refresh(), 5000);
     return () => clearInterval(t);
-  }, [refresh]);
+  }, [refresh, checkImageRuntime]);
 
   const exportReport = async () => {
     setError(null);
@@ -74,7 +88,10 @@ export function Diagnostics() {
           </p>
         </div>
         <button
-          onClick={() => void refresh()}
+          onClick={() => {
+            void refresh();
+            void checkImageRuntime();
+          }}
           className="flex items-center gap-2 rounded-lg border border-brand-border px-3 py-1.5 text-xs hover:bg-brand-hover"
         >
           <RefreshCw size={13} />
@@ -86,6 +103,7 @@ export function Diagnostics() {
 
       <DiagnosticsRuntimePanel runtime={snap.runtime} models={models} onError={setError} />
       <DiagnosticsLocalApiPanel port={snap.runtime.port} state={snap.runtime.state} />
+      <DiagnosticsImagePanel status={snap.image_runtime} />
 
       <section className="rounded-xl border border-brand-border bg-brand-card p-4">
         <h2 className="text-sm font-semibold">Support information</h2>
@@ -98,6 +116,7 @@ export function Diagnostics() {
           <PathRow label="Omnira data" value={snap.data_dir} mono />
           <PathRow label="Settings" value={snap.config_path} mono />
           <PathRow label="Conversations database" value={snap.db_path} mono />
+          <PathRow label="Generated images" value={snap.images_dir} mono />
           <PathRow label="Logs" value={snap.log_dir} mono />
         </dl>
       </section>

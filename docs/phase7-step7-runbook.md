@@ -504,7 +504,9 @@ PNG chunk inventory on the saved image; (c) tail the app log and keep only
 `image.*` lines.
 
 Observe: argv uses prompt files, never inline prompt text; token counts
-are zero in every scope; PNG chunks are render-needed types only
+are zero in every scope except the local database (`data\omnira.db` and its
+`-wal` file), where the stored `images` rows hold the prompts by design
+(finding F1, decided at Step 8); PNG chunks are render-needed types only
 (`IHDR`, `PLTE`, `IDAT`, `IEND`, `gAMA`, `cHRM`, `sRGB`, `iCCP`, `tRNS`
 per contract) with no `tEXt`/`zTXt`/`iTXt`; log lines carry
 variant/steps/dimensions/seed/sizes/codes only.
@@ -512,7 +514,8 @@ variant/steps/dimensions/seed/sizes/codes only.
 Evidence: counts table per scope per token, argv-flag counts, chunk-type
 list, filtered log lines (paths redacted).
 
-Pass: zero token hits in all scopes, argv counts consistent, no text chunks.
+Pass: zero token hits in all scopes other than the database, argv counts
+consistent, no text chunks.
 (Step 3 baseline: 0 hits, 51/51 argv captures prompt-file based.)
 Fail: any hit outside the operator's own helper files, prompt text in
 argv, or a prompt-bearing chunk. Any hit in *evidence screenshots* also

@@ -13,9 +13,9 @@ process, or the roadmap, those documents win:
 | Phase order and milestones | [roadmap.md](roadmap.md) |
 | Runtime pillars and providers | [runtimes-and-routing.md](runtimes-and-routing.md) |
 | Chat contract (MVP) | [chat-provider.md](chat-provider.md) |
-| Image contract (Phase 7, not shipped) | [image-provider.md](image-provider.md) |
+| Image contract (Phase 7) | [image-provider.md](image-provider.md) |
 | Phase 7 runtime decision | [adr/0002-image-provider-worker.md](adr/0002-image-provider-worker.md) |
-| Phase 7 ordered work | [phase7-implementation-plan.md](phase7-implementation-plan.md) |
+| Phase 7 ordered work (complete) | [phase7-implementation-plan.md](phase7-implementation-plan.md) |
 | Privacy and network defaults | [privacy.md](privacy.md) |
 | Security / process boundaries | [local-security-boundary.md](local-security-boundary.md) |
 | Orchestrator decision | [adr/0001-rust-tauri-core-orchestrator.md](adr/0001-rust-tauri-core-orchestrator.md) |
@@ -30,7 +30,6 @@ Use these exact categories:
 |---|---|
 | **Shipped** | On `main` and part of the current alpha product. |
 | **Next approved** | Approved for implementation next; not shipped yet. |
-| **Next approved (design + headless spike)** | Scoped approval: design, headless spike, Rust-core backend, and a dev-build-only hidden route. No user-visible feature until the phase's done criteria pass. |
 | **Deferred** | Planned, but blocked until prior work and done-criteria are met. |
 | **Later** | On the roadmap after the next approved / deferred work. |
 | **Unscheduled** | Intended direction without a fixed phase number. |
@@ -41,18 +40,12 @@ Use these exact categories:
 
 - **Shipped on `main`:** Windows local GGUF chat; model registry (in-place
   references); local persistence; settings; Advanced Diagnostics;
-  CUDA/Vulkan/CPU managed `llama-server` (Phase 6); packaged alpha
-  (`v0.1.0-alpha`).
-- **Next approved engineering:** Phase 7 `ImageProvider` design, headless
-  spike, and Rust-core backend work per
-  [phase7-implementation-plan.md](phase7-implementation-plan.md) and the
-  sequencing rule in [roadmap.md](roadmap.md).
-- **Do not expose Create UI.** Create must **not** become an active visible
-  screen in any release build until every
-  [Phase 7 done criterion](roadmap.md#phase-7-done-criteria) passes. Until then
-  only a dev-build-only hidden route (no navigation entry, excluded from release
-  bundles) is allowed.
-- **Not current features:** image generation, video, voice, music, RAG,
+  CUDA/Vulkan/CPU managed `llama-server` (Phase 6); local text-to-image
+  generation in Create (Phase 7); packaged alpha (`v0.1.0-alpha`, which
+  predates Phases 6 and 7).
+- **Next approved engineering:** none. No phase after Phase 7 is approved yet;
+  see [roadmap.md](roadmap.md).
+- **Not current features:** video, voice, music, RAG,
   document chat, multimodal chat / file understanding, agents, workflows,
   plugins, web search, cloud providers, or model downloading.
 
@@ -86,7 +79,7 @@ now. When those features are designed:
 | Local persistence, settings, diagnostics | Shipped | MVP | Rust core | Prompt-free logs; redacted export |
 | Packaged Windows alpha (NSIS, offline-capable) | Shipped | Phase 5 / `v0.1.0-alpha` | Bundled Vulkan+CPU runtimes | WebView2 prerequisite; unsigned internal alpha |
 | CUDA acceleration for existing ChatProvider | Shipped | Phase 6 | Same `ChatProvider`; CUDA llama-server variant | Same Chat UI; Diagnostics names accelerator; not TensorRT diffusion |
-| Image generation (Create) | Next approved (design + headless spike) | Phase 7, parallel with Phase 6 | `ImageProvider` / `SdCliImageProvider`; managed stable-diffusion.cpp worker ([ADR 0002](adr/0002-image-provider-worker.md)) | Contract: [image-provider.md](image-provider.md). Not a current feature. No visible Create screen until the roadmap's Phase 7 done criteria pass; dev-only hidden route allowed |
+| Image generation (Create) | Shipped | Phase 7 | `ImageProvider` / `SdCliImageProvider`; managed stable-diffusion.cpp worker ([ADR 0002](adr/0002-image-provider-worker.md)) | Contract: [image-provider.md](image-provider.md). Text-to-image only; single-file SD 1.x, SD 2.x, SDXL; Vulkan and CPU. No image editing, no image input, no model downloads |
 | Windows ML / ONNX / NPU tasks | Later | Phase 8 | `OnnxProvider`; Create vision/audio tasks | Computer-vision / ONNX tasks — not multimodal chat |
 | Video generation | Later | Phase 9 | `VideoProvider`; CUDA/TensorRT | After image path is stable |
 | Memory, embeddings, RAG, document chat | Later | Phase 10 | `EmbeddingProvider`, `RagProvider` | Distinct from multimodal file-understanding UX |
@@ -119,6 +112,6 @@ understanding.
 - [runtimes-and-routing.md](runtimes-and-routing.md) — pillars and provider list
 - [privacy.md](privacy.md) — local-first promise
 - [chat-provider.md](chat-provider.md) — shipped Chat contract only
-- [image-provider.md](image-provider.md) — Phase 7 image contract (not shipped)
-- [phase7-implementation-plan.md](phase7-implementation-plan.md) — Phase 7 ordered PRs
+- [image-provider.md](image-provider.md) — shipped image contract
+- [phase7-implementation-plan.md](phase7-implementation-plan.md) — Phase 7 ordered PRs (complete)
 - [vision.md](vision.md) — product vision vs shipped scope

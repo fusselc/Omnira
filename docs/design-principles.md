@@ -9,7 +9,9 @@ Power exists, but it waits to be asked for.
   model, and chats privately. They never feel like they are managing services.
 - **Hide runtime complexity by default.** Ports, runtime flags, quantization,
   samplers, CUDA/Vulkan, context windows, and process details never appear in
-  the default flow. They live in Advanced Diagnostics only.
+  the default flow. They live in Advanced Diagnostics only. The one exception is
+  Create's generation settings (steps, CFG scale, seed, sampler), which sit in a
+  collapsed "Advanced options" section on that screen.
 - **Always show clear plain-language status.** "Starting model...", "Ready",
   "Running locally" -- never "spawning subprocess" or "binding port".
 - **Friendly errors with suggested actions.** Every failure maps to the error
@@ -35,7 +37,8 @@ Power exists, but it waits to be asked for.
 - Advanced Diagnostics is the place that names the accelerator in full:
   "GPU acceleration (Vulkan)" or "CPU mode", plus the fallback reason
   (including the engine's startup output when a variant failed) and the
-  "Try GPU acceleration again" control.
+  "Try GPU acceleration again" control. It also names the image engine and its
+  mode. Create never names either.
 - Plain language over jargon everywhere. "Model file is missing" beats
   "registry dereference failed".
 - Privacy language is concrete: "Nothing leaves your computer", not marketing
@@ -76,7 +79,7 @@ otherwise. The chat copy above is unchanged (Step 7 Finding F3):
 | `ModelFormatInvalid` | This file does not look like a valid image model. | Choose a .safetensors or .gguf image model file. |
 | `InsufficientMemory` | There is not enough memory to create this image. | Close other apps, unload the chat model if it is running, or try a smaller image size. |
 | `GenerationCancelled` | Image generation stopped. | No image was saved. |
-| `GenerationFailed` | The image could not be created. | Try again; if it keeps failing, check Advanced Diagnostics. |
+| `GenerationFailed` | The image could not be created. | Try again, or choose a smaller image size. If it keeps failing, check Advanced Diagnostics. |
 
 `InsufficientMemory` on the image surface covers both large-image causes in
 one action: a loaded chat model (unload it) or none (a smaller image size).
@@ -90,18 +93,25 @@ state. Message text is selectable so users can copy replies. A subtle notice
 appears when older messages were truncated from context. Chat stays mounted
 while other screens are shown so an in-flight response keeps streaming.
 
+**Create:** add/select a local image model, prompt and optional negative prompt,
+size, collapsed Advanced options, step progress with Cancel, the finished image,
+and a gallery with delete and clear all. It says "Running locally" and sets the
+time expectation up front. It stays mounted after its first visit so a running
+job survives switching screens.
+
 **Models:** add/select local `.gguf`; friendly name, file path, file size,
 last used, status indicator; missing-file warning; "Remove from Omnira" action
 with copy making clear the file itself is not deleted.
 
 **Settings:** a short local-first privacy explanation (no privacy toggles),
 theme, read-only data paths (Omnira data directory, conversations database,
-settings file, logs), optional runtime path override, and a clear-conversations
+generated images, settings file, logs), a note that image prompts are kept in the
+local database, optional runtime path override, and a clear-conversations
 action. There is no data-location picker and no model search-path list.
 
 **Advanced Diagnostics:** runtime status, selected accelerator and fallback
-reason, local API port/binding status, selected model metadata, recent runtime
-errors, local log viewer, redacted diagnostic export.
+reason, local API port/binding status, image engine and mode, selected model
+metadata, recent runtime errors, local log viewer, redacted diagnostic export.
 
 ## 5. First-run flow
 

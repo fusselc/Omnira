@@ -1,7 +1,6 @@
 /**
- * Hidden dev-only Create route (Phase 7 Step 6): the first caller of the
- * Step 5 image commands. Reachable only at `#/create` in development
- * builds (see lib/createRoute.ts) -- no navigation entry, never shipped.
+ * Create: local text-to-image generation (docs/image-provider.md). The only
+ * screen that generates, reads, or deletes images.
  *
  * Prompt privacy: prompts live only in this form's state and in the
  * generate request. They are never written to localStorage, the URL,
@@ -137,7 +136,20 @@ export function canGenerateCreate(args: {
   return validateImageDimensions(args.model.architecture, args.width, args.height) === null;
 }
 
-export function Create() {
+/**
+ * The failed job's error, unless the engine banner already says the same
+ * thing: a job that fails on a missing engine also makes the next status
+ * check report it, and both would otherwise be on screen together.
+ */
+export function jobFailureToShow(
+  job: ImageJobUiState,
+  runtimeError: AppError | null,
+): AppError | null {
+  if (job.status !== "failed" || !job.error) return null;
+  return job.error.code === runtimeError?.code ? null : job.error;
+}
+
+export function Create({ visible = true }: { visible?: boolean }) {
   const [models, setModels] = useState<ImageModelEntry[]>([]);
   const [images, setImages] = useState<ImageEntry[]>([]);
   const [runtimeStatus, setRuntimeStatus] = useState<ImageRuntimeStatus | null>(null);
@@ -160,6 +172,7 @@ export function Create() {
   const startLockRef = useRef(false);
   const unlistenRef = useRef<UnlistenImageJob | null>(null);
   const jobIdRef = useRef<string | null>(null);
+  const selectedModelIdRef = useRef("");
 
   const selectedModel = models.find((m) => m.id === selectedModelId) ?? null;
   const active = isImageJobActive(jobState.status);
@@ -190,6 +203,17 @@ export function Create() {
   }, []);
 
   useEffect(() => {
+    selectedModelIdRef.current = selectedModelId;
+  }, [selectedModelId]);
+
+  // Create stays mounted after its first visit, so each return refreshes
+  // whatever changed meanwhile. The form and any running job are left alone.
+  useEffect(() => {
+    if (!visible) {
+      // An armed "Click again to confirm" must not survive leaving the screen.
+      setConfirmClear(false);
+      return;
+    }
     let live = true;
     void (async () => {
       try {
@@ -201,7 +225,7 @@ export function Create() {
         setRuntimeStatus(status);
         setModels(modelList);
         const firstOk = modelList.find((m) => m.status === "ok");
-        if (firstOk) {
+        if (firstOk && selectedModelIdRef.current === "") {
           setSelectedModelId(firstOk.id);
           const dim = String(defaultImageDimension(firstOk.architecture));
           setWidthText(dim);
@@ -214,10 +238,16 @@ export function Create() {
     })();
     return () => {
       live = false;
+    };
+  }, [visible, reloadImages]);
+
+  useEffect(
+    () => () => {
       unlistenRef.current?.();
       unlistenRef.current = null;
-    };
-  }, [reloadImages]);
+    },
+    [],
+  );
 
   // Generate stays disabled from click until the terminal event: the
   // invoke returning does not mean the job's first event has arrived.
@@ -229,6 +259,8 @@ export function Create() {
     ) {
       setStarting(false);
       jobIdRef.current = null;
+      unlistenRef.current?.();
+      unlistenRef.current = null;
     }
   }, [jobState.status]);
 
@@ -404,6 +436,7 @@ export function Create() {
             toAppError(new Error("image runtime is not available")),
         )
       : null;
+  const jobFailure = jobFailureToShow(jobState, runtimeError);
   const progressPercent =
     jobState.total > 0
       ? Math.min(100, Math.round((jobState.step / jobState.total) * 100))
@@ -414,16 +447,23 @@ export function Create() {
       <header>
         <h1 className="text-xl font-semibold">Create</h1>
         <p className="mt-1 text-sm text-brand-textMuted">
-          Development preview. Images are generated on this computer —
-          Running locally. Nothing leaves your computer.
+          Running locally. Images are created on this computer, and nothing
+          leaves it.
+        </p>
+        <p className="mt-1 text-sm text-brand-textMuted">
+          Creating an image can take from a few seconds to several minutes, and
+          longer when other apps are using a lot of memory.
         </p>
       </header>
 
       {error && (
         <ErrorBanner error={forImageSurface(error)} onDismiss={() => setError(null)} />
       )}
-      {jobState.status === "failed" && jobState.error && (
-        <ErrorBanner error={forImageSurface(jobState.error)} />
+      {jobFailure && (
+        <ErrorBanner
+          error={forImageSurface(jobFailure)}
+          onDismiss={() => setJobState(initialImageJobState())}
+        />
       )}
       {storageError && (
         <div className="rounded-lg border border-accent-danger/30 bg-accent-danger/10 px-4 py-3 text-sm">
@@ -570,33 +610,9 @@ export function Create() {
               placeholder="What to avoid"
             />
           </label>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+          <div className="grid grid-cols-2 gap-3">
             <NumberField label="Width" value={widthText} onChange={setWidthText} />
             <NumberField label="Height" value={heightText} onChange={setHeightText} />
-            <NumberField label="Steps" value={stepsText} onChange={setStepsText} hint="1 to 100" />
-            <NumberField label="CFG scale" value={cfgText} onChange={setCfgText} hint="0 to 30" step="0.1" />
-            <NumberField
-              label="Seed (optional)"
-              value={seedText}
-              onChange={setSeedText}
-              placeholder="Random"
-            />
-            <label className="block text-sm">
-              <span className="text-brand-textMuted">Sampler</span>
-              <select
-                value={sampler}
-                onChange={(e) => setSampler(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-brand-border bg-brand-deep px-3 py-2 text-sm outline-none focus:border-accent-primary/50"
-                aria-label="Sampler"
-              >
-                <option value="">Default</option>
-                {SAMPLER_OPTIONS.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
-            </label>
           </div>
           {bounds && selectedModel && (
             <p className="text-xs text-brand-textMuted">
@@ -611,6 +627,37 @@ export function Create() {
               Check the width and height, then try again.
             </p>
           )}
+          <details className="rounded-lg border border-brand-border px-3 py-2">
+            <summary className="cursor-pointer rounded text-sm text-brand-textMuted outline-none hover:text-zinc-100 focus-visible:ring-1 focus-visible:ring-accent-primary/50">
+              Advanced options
+            </summary>
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <NumberField label="Steps" value={stepsText} onChange={setStepsText} hint="1 to 100" />
+              <NumberField label="CFG scale" value={cfgText} onChange={setCfgText} hint="0 to 30" step="0.1" />
+              <NumberField
+                label="Seed (optional)"
+                value={seedText}
+                onChange={setSeedText}
+                placeholder="Random"
+              />
+              <label className="block text-sm">
+                <span className="text-brand-textMuted">Sampler</span>
+                <select
+                  value={sampler}
+                  onChange={(e) => setSampler(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-brand-border bg-brand-deep px-3 py-2 text-sm outline-none focus:border-accent-primary/50"
+                  aria-label="Sampler"
+                >
+                  <option value="">Default</option>
+                  {SAMPLER_OPTIONS.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </details>
           <div className="flex items-center gap-3">
             <button
               onClick={() => void generate()}

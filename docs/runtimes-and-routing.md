@@ -1,13 +1,11 @@
 # Runtimes and Routing -- Long-Term Strategy
 
 This document describes Omnira's long-term multi-runtime strategy. **None of
-this expands shipped MVP/alpha scope by itself.** The shipped product is
-pillar 1 only (llama.cpp/GGUF chat via managed llama-server, Vulkan + CPU).
-Phase 6 (next approved) adds a CUDA llama-server variant for that same
-ChatProvider. Phase 7 image generation is next approved for design and a
-headless spike in parallel (see the sequencing rule in
-[roadmap.md](roadmap.md)). This document exists so post-MVP phases extend the
-architecture instead of redesigning it.
+this expands shipped scope by itself.** The shipped product is pillar 1
+(llama.cpp/GGUF chat via managed llama-server, CUDA/Vulkan/CPU) plus local image
+generation through a managed stable-diffusion.cpp worker (Phase 7, Vulkan +
+CPU). This document exists so later phases extend the architecture instead of
+redesigning it.
 
 For phase **status** (Shipped / Next approved / Deferred / Later / …), use
 [capability-map.md](capability-map.md) as a navigation index and
@@ -27,9 +25,9 @@ not one universal engine.
 
 | Pillar | Engine | Primary use | Status |
 |---|---|---|---|
-| **LLM** | llama.cpp / GGUF (`llama-server`) | Chat, tools/agents, code, reasoning | **MVP ships this pillar only** (Vulkan + CPU; CUDA is the first post-MVP addition) |
+| **LLM** | llama.cpp / GGUF (`llama-server`) | Chat, tools/agents, code, reasoning | **Shipped** (Vulkan + CPU in the MVP; CUDA added in Phase 6) |
 | **Windows-native** | Windows ML / ONNX | Vision (classification, detection, segmentation); audio (ASR, TTS); diffusion components (UNet, VAE, schedulers); NPU acceleration on Copilot+ PCs | Post-MVP; requires `OnnxProvider` / Windows ML integration |
-| **High-performance GPU** | CUDA / TensorRT | Large LLMs (Gemma, Llama 3, DeepSeek); heavy diffusion; video generation | Post-MVP; CUDA llama.cpp variant first, then diffusion/video workers |
+| **High-performance GPU** | CUDA / TensorRT | Large LLMs (Gemma, Llama 3, DeepSeek); heavy diffusion; video generation | CUDA llama.cpp variant **shipped** (Phase 6); TensorRT and video workers are later. Phase 7 image generation uses Vulkan/CPU, not this pillar |
 
 Pillar preferences:
 
@@ -51,27 +49,26 @@ The Rust core will maintain a runtime router:
 - Routing decisions are logged and visible in Advanced Diagnostics; the main
   UI shows only task-oriented status ("Running locally").
 
-**Phase 6 scope (next approved):** GGUF chat only. On NVIDIA machines, prefer
+**Phase 6 scope (shipped):** GGUF chat only. On NVIDIA machines, prefer
 CUDA then Vulkan then CPU. Phase 6 does not add ONNX, NPU, Windows ML, or
 other modalities.
 
 Broader hardware-aware routing -- prefer NPU on Copilot+ PCs for ONNX
 workloads, then other modality routing -- is Phase 8 and later, not Phase 6.
 
-In the shipped alpha, "routing" is Vulkan -> CPU for a single worker type,
-implemented so additional backends are additive data, not architectural
-changes.
+Today, "routing" is a fixed variant order per worker type: CUDA -> Vulkan -> CPU
+for chat and Vulkan -> CPU for images. It is implemented so additional backends
+are additive data, not architectural changes.
 
 ## 4. Provider abstraction growth
 
-MVP implements **ChatProvider only** (`LlamaServerChatProvider`; see
-`docs/chat-provider.md`). Post-MVP adds narrow provider interfaces per feature,
-documented now and implemented only when their phase begins:
+The MVP implemented **ChatProvider only** (`LlamaServerChatProvider`; see
+`docs/chat-provider.md`). Later phases add narrow provider interfaces per
+feature, documented now and implemented only when their phase begins:
 
-- `ImageProvider` -- local image generation (Phase 7; next approved for design
-  + headless spike; contract in [image-provider.md](image-provider.md), runtime
-  in [ADR 0002](adr/0002-image-provider-worker.md); Create hidden until the
-  done criteria pass)
+- `ImageProvider` -- local image generation (Phase 7, **shipped**; contract in
+  [image-provider.md](image-provider.md), runtime in
+  [ADR 0002](adr/0002-image-provider-worker.md))
 - `VideoProvider` -- local video generation (Phase 9)
 - `SpeechToTextProvider` / `TextToSpeechProvider` -- voice (Phase 11)
 - `VisionProvider` -- computer-vision style tasks (with Phase 8 ONNX path);
@@ -99,9 +96,11 @@ flowchart TD
     User --> OmniraUI[Omnira UI]
     OmniraUI --> RustCore[Rust core: router, supervisor, SQLite, IPC]
     RustCore --> ChatWorker[llama-server GGUF chat]
+    RustCore --> ImageWorker[sd-cli image generation, one process per job]
     RustCore --> OnnxWorker[Windows ML / ONNX worker]
     RustCore --> CudaWorker[CUDA / TensorRT worker]
     ChatWorker --> GGUF[GGUF models]
+    ImageWorker --> SD[SD 1.x, SD 2.x, SDXL models]
     OnnxWorker --> ONNX[ONNX models]
     CudaWorker --> Heavy[Large LLMs, diffusion, video]
 ```
@@ -109,24 +108,23 @@ flowchart TD
 ## 5. Post-MVP phase order
 
 See `docs/roadmap.md` for the full table and `docs/capability-map.md` for
-status. Summary: CUDA LLM for ChatProvider (6, next approved) -> image (7,
-next approved for design + headless spike, in parallel with 6) -> Windows
-ML/ONNX (8) -> video (9) -> agents/RAG/document chat (10)
--> voice (11) -> plugin ecosystem (12). CUDA for LLMs is deliberately first: it
-is the single biggest expected performance gap for NVIDIA users on the MVP's
+status. Summary: CUDA LLM for ChatProvider (6, shipped) -> image (7, shipped) ->
+Windows ML/ONNX (8) -> video (9) -> agents/RAG/document chat (10)
+-> voice (11) -> plugin ecosystem (12). CUDA for LLMs was deliberately first: it
+was the single biggest expected performance gap for NVIDIA users on the MVP's
 Vulkan path.
 
 ## 6. Integration notes per pillar
 
-- **CUDA llama.cpp (Phase 6, next approved):** same `llama-server` supervision
-  model; the CUDA build becomes a third runtime variant with hardware
+- **CUDA llama.cpp (Phase 6, shipped):** same `llama-server` supervision
+  model; the CUDA build is a third runtime variant with hardware
   detection choosing CUDA > Vulkan > CPU on NVIDIA machines for **GGUF chat**.
   Distribution (installer size vs. optional acceleration pack) is decided with
   the update strategy (`docs/roadmap.md`). This is not TensorRT diffusion.
 - **Windows ML / ONNX (Phase 8):** an `OnnxProvider` hosting ONNX models via
   Windows ML, gaining NPU acceleration on Copilot+ hardware. Worker process
   supervision reuses the `process/` seam.
-- **Image generation (Phase 7):** a managed stable-diffusion.cpp worker
+- **Image generation (Phase 7, shipped):** a managed stable-diffusion.cpp worker
   (`sd-cli`, one supervised process per job, no listening socket) behind
   `ImageProvider`, with Vulkan and CPU variants and CUDA following the Phase 6
   distribution decision. Decided in

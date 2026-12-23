@@ -3,6 +3,7 @@
  * Maps existing RuntimeStatus / ModelEntry fields to scannable copy.
  */
 import type {
+  ImageRuntimeStatus,
   ModelEntry,
   RuntimeState,
   RuntimeVariant,
@@ -71,6 +72,26 @@ export function variantBadge(
     return { label: acceleratorLabel, tone: toneFromAcceleratorLabel(acceleratorLabel) };
   }
   return { label: "Not running", tone: "none" };
+}
+
+/** Image engine badge: the working variant, or why there is none. */
+export function imageVariantBadge(status: ImageRuntimeStatus): VariantBadge {
+  const { variant } = status;
+  switch (variant) {
+    case "vulkan":
+      return { label: "GPU acceleration (Vulkan)", tone: "vulkan" };
+    case "cpu":
+      return { label: "CPU mode", tone: "cpu" };
+    case null:
+      return {
+        label: status.last_error ? "Unavailable" : "Not checked yet",
+        tone: "none",
+      };
+    default: {
+      const _exhaustive: never = variant;
+      return _exhaustive;
+    }
+  }
 }
 
 /** Infer badge tone from a core accelerator_label when variant is missing. */

@@ -1,8 +1,10 @@
 # Phase 7 Implementation Plan -- Image Generation
 
-Ordered, PR-sized steps for Phase 7. Status: **Next approved (design + headless
-spike)**, in parallel with Phase 6 under the sequencing rule in
-[roadmap.md](roadmap.md). The runtime decision is
+Ordered, PR-sized steps for Phase 7. Status: **Complete.** All eight steps have
+landed and Phase 7 is **Shipped**; this file is kept as history. Acceptance
+evidence is in
+[phase7-step8-release-acceptance.md](evidence/phase7-step8-release-acceptance.md).
+The runtime decision is
 [ADR 0002](adr/0002-image-provider-worker.md); the contract is
 [image-provider.md](image-provider.md).
 

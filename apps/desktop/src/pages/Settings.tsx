@@ -67,9 +67,10 @@ export function Settings({
 
       <Section title="Privacy">
         <p className="text-sm text-brand-textMuted">
-          Omnira is local-first. Your conversations, settings, and model list
-          stay on this computer. There is no telemetry, no account, no cloud
-          sync, and no network access by default. Omnira works fully offline.
+          Omnira is local-first. Your conversations, images, settings, and model
+          list stay on this computer. There is no telemetry, no account, no
+          cloud sync, and no network access by default. Omnira works fully
+          offline.
         </p>
       </Section>
 
@@ -92,12 +93,17 @@ export function Settings({
         <dl className="space-y-2 text-sm">
           <PathRow label="All Omnira data" value={snapshot?.data_dir} />
           <PathRow label="Conversations database" value={snapshot?.db_path} />
+          <PathRow label="Generated images" value={snapshot?.images_dir} />
           <PathRow label="Settings file" value={snapshot?.config_path} />
           <PathRow label="Logs" value={snapshot?.log_dir} />
         </dl>
         <p className="mt-2 text-xs text-zinc-600">
           Model files are never stored here -- Omnira references them where they
           already are.
+        </p>
+        <p className="mt-2 text-xs text-zinc-600">
+          Image prompts are saved with each image in the local database, not
+          inside the image file.
         </p>
       </Section>
 
