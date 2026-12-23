@@ -105,6 +105,9 @@ plain-language status ("Loading model...", "Generating...", "Running locally").
   suggested action covers both causes: unload the chat model if it is
   running, or try a smaller image size (see
   [design-principles.md](design-principles.md) section 3).
+- A large job under VRAM pressure can instead finish many times slower with
+  no error (Step 7 finding F4). An in-app warning is later work and is not
+  implemented.
 
 ### Progress
 
