@@ -93,6 +93,10 @@ Recorded with maintainer sign-off in
   Layer 2 above (loopback bind, per-session key).
 - The webview never talks to the image worker. Images reach the UI only through
   typed Tauri commands, as `data:` URLs, so the CSP above is unchanged.
+- In the Step 8 candidate, Advanced Diagnostics can request image runtime
+  status, not generate or read images. The redacted export must contain no
+  prompts or unredacted user paths. Review this boundary on the installed
+  candidate before accepting Step 8.
 - Storage layer (Step 4, landed on `main`; Create is not a shipped screen):
   image model files are sniffed by
   bounded header reads only. Pickle-based checkpoints (`.ckpt` / `.pt` /

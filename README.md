@@ -28,6 +28,11 @@ routing code has landed (Phase 6); CUDA binaries are opt-in for the build.
 The Phase 7 release criteria must pass before Create may be exposed.
 See the [roadmap](docs/roadmap.md) and [capability map](docs/capability-map.md).
 
+The [Step 8 candidate](docs/evidence/phase7-step8-release-acceptance.md)
+exposes Create for installed Windows acceptance only. Its local image worker
+runs once per job, using an existing image model. This is not a feature of
+the current release or evidence of GPU use.
+
 ## Start here
 
 The current product uses an existing GGUF model file. Select it in Models and

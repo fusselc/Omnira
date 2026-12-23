@@ -23,15 +23,16 @@ Contributions are evaluated against these principles, in this order:
    introduces a default network call will be declined.
 3. **Beginner-first UX.** The default experience never exposes ports, runtime
    flags, quantization, samplers, or process details. Technical depth belongs in
-   Advanced Diagnostics.
+   Advanced Diagnostics. In the Step 8 candidate, generation settings are
+   tucked into Create's collapsed Advanced options.
 4. **Docs are canonical.** Architecture decisions live in `docs/`. If your change
    contradicts a documented decision, the PR must update the doc and explain why,
    and the decision change must be agreed in an issue first.
 
 ## Ground rules
 
-- Do not commit `llama-server` binaries, GGUF model files, user conversations,
-  or any runtime data. Binaries are fetched by the packaging script with pinned
+- Do not commit `llama-server` or `sd-cli` binaries, model files, conversations,
+  generated images, or runtime data. The packaging script fetches binaries with pinned
   versions and SHA-256 verification.
 - The Rust core owns process supervision, SQLite, config, and IPC. Do not add a
   separate backend process or a Python runtime; see

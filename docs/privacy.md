@@ -34,6 +34,12 @@ text/metadata chunks, so a shared or copied image file carries no prompt.
 Local logs record only error codes, counts, sizes, and timings for image
 storage -- never prompts, tensor names, or file contents.
 
+In the Step 8 candidate, Settings shows the images folder and explains that
+prompts are stored locally. Deleting or clearing images or conversations also
+runs the [SQLite purge](data-ownership-and-storage.md#6-deletion-and-retention-mvp)
+on the database and its write-ahead log. This is not forensic erasure of
+disk blocks, snapshots or backups.
+
 ## Logs
 
 Local logs never contain your prompts or the assistant's responses. They

@@ -156,6 +156,12 @@ Hardware-aware routing for ONNX/NPU continues in later phases.
 
 ### Phase 7 done criteria
 
+**Windows acceptance record (Step 8, not a release):**
+[phase7-step8-release-acceptance.md](evidence/phase7-step8-release-acceptance.md).
+Accepted: PENDING maintainer sign-off. Installer SHA-256: PENDING.
+Keep Create hidden on `main` until the maintainer verifies all 14 criteria on
+the installed candidate and records the result and the exact installer hash.
+
 Create may become an active visible screen only when all of these are verified
 and recorded with maintainer sign-off:
 

@@ -48,6 +48,9 @@ Use these exact categories:
   route). Create is not shipped. Remaining work follows
   [phase7-implementation-plan.md](phase7-implementation-plan.md) and the
   sequencing rule in [roadmap.md](roadmap.md).
+- **Step 8 candidate only:** the proposed Create navigation and image
+  diagnostics are for [installed Windows acceptance](evidence/phase7-step8-release-acceptance.md).
+  The candidate is not a release or evidence that the gates passed.
 - **Do not expose Create UI.** Create must **not** become an active visible
   screen in any release build until every
   [Phase 7 done criterion](roadmap.md#phase-7-done-criteria) passes. Until then
