@@ -28,6 +28,12 @@ export function DiagnosticsImagePanel({ status }: { status: ImageRuntimeStatus }
           </dd>
         </div>
       </dl>
+      {status.variant === "vulkan" && (
+        <p className="mt-3 text-xs text-brand-textMuted">
+          If this computer has no working Vulkan graphics driver, this engine
+          uses the CPU instead.
+        </p>
+      )}
       {status.last_error && (
         <div className="mt-3 select-text text-xs">
           <span className="font-mono text-accent-danger">{status.last_error.code}</span>{" "}

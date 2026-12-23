@@ -136,6 +136,19 @@ export function canGenerateCreate(args: {
   return validateImageDimensions(args.model.architecture, args.width, args.height) === null;
 }
 
+/**
+ * The failed job's error, unless the engine banner already says the same
+ * thing: a job that fails on a missing engine also makes the next status
+ * check report it, and both would otherwise be on screen together.
+ */
+export function jobFailureToShow(
+  job: ImageJobUiState,
+  runtimeError: AppError | null,
+): AppError | null {
+  if (job.status !== "failed" || !job.error) return null;
+  return job.error.code === runtimeError?.code ? null : job.error;
+}
+
 export function Create({ visible = true }: { visible?: boolean }) {
   const [models, setModels] = useState<ImageModelEntry[]>([]);
   const [images, setImages] = useState<ImageEntry[]>([]);
@@ -423,6 +436,7 @@ export function Create({ visible = true }: { visible?: boolean }) {
             toAppError(new Error("image runtime is not available")),
         )
       : null;
+  const jobFailure = jobFailureToShow(jobState, runtimeError);
   const progressPercent =
     jobState.total > 0
       ? Math.min(100, Math.round((jobState.step / jobState.total) * 100))
@@ -445,8 +459,11 @@ export function Create({ visible = true }: { visible?: boolean }) {
       {error && (
         <ErrorBanner error={forImageSurface(error)} onDismiss={() => setError(null)} />
       )}
-      {jobState.status === "failed" && jobState.error && (
-        <ErrorBanner error={forImageSurface(jobState.error)} />
+      {jobFailure && (
+        <ErrorBanner
+          error={forImageSurface(jobFailure)}
+          onDismiss={() => setJobState(initialImageJobState())}
+        />
       )}
       {storageError && (
         <div className="rounded-lg border border-accent-danger/30 bg-accent-danger/10 px-4 py-3 text-sm">
