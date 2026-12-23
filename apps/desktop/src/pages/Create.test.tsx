@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ErrorBanner } from "../components/ErrorBanner";
+import { initialImageJobState } from "../lib/imageJob";
 import {
   forImageSurface,
   type AppError,
@@ -12,6 +13,7 @@ import {
   canGenerateCreate,
   Create,
   imageArchitectureLabel,
+  jobFailureToShow,
   SAMPLER_OPTIONS,
 } from "./Create";
 
@@ -115,6 +117,26 @@ describe("Create", () => {
     expect(SAMPLER_OPTIONS).toContain("dpm++2m");
     expect(SAMPLER_OPTIONS.length).toBe(21);
     expect(SAMPLER_OPTIONS).not.toContain("not-a-sampler");
+  });
+
+  it("shows one message when a job failure and the engine status agree", () => {
+    const error = (code: ErrorCode): AppError => ({
+      code,
+      message: code,
+      suggested_action: "",
+      detail: null,
+    });
+    const failed = {
+      ...initialImageJobState(),
+      status: "failed" as const,
+      error: error("RuntimeMissing"),
+    };
+    expect(jobFailureToShow(failed, null)?.code).toBe("RuntimeMissing");
+    expect(jobFailureToShow(failed, error("RuntimeMissing"))).toBeNull();
+    expect(jobFailureToShow(failed, error("RuntimeFailedToStart"))?.code).toBe(
+      "RuntimeMissing",
+    );
+    expect(jobFailureToShow(initialImageJobState(), null)).toBeNull();
   });
 
   it("disables Generate while a job is active or starting, and re-enables only when idle-valid", () => {
