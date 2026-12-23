@@ -835,6 +835,7 @@ impl Storage {
             c.execute("DELETE FROM images WHERE id = ?1", rusqlite::params![id])?;
             Ok(())
         })?;
+        self.purge_deleted_content();
         let _ = try_remove_image_file(images_dir, &file_name);
         Ok(())
     }
@@ -867,6 +868,7 @@ impl Storage {
             tx.execute("DELETE FROM images", [])?;
             tx.commit()?;
         }
+        self.purge_deleted_content();
         for name in &file_names {
             let _ = try_remove_image_file(images_dir, name);
         }

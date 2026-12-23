@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::errors::{AppError, ErrorCode};
 use crate::gguf;
+use crate::logging;
 use crate::paths;
 use crate::types::{Conversation, Message, MessageRole, MessageStatus, ModelEntry, ModelStatus};
 
@@ -137,13 +138,21 @@ impl Storage {
 
     pub fn open_at(path: &std::path::Path) -> Result<Self, AppError> {
         let conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        // secure_delete zeroes freed content; temp_store keeps VACUUM's
+        // working copy out of temporary files.
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+             PRAGMA secure_delete=ON; PRAGMA temp_store=MEMORY;",
+        )?;
         conn.execute_batch(SCHEMA)?;
         let storage = Self {
             conn: Mutex::new(conn),
         };
         storage.backfill_model_path_ids()?;
         storage.backfill_model_id_history()?;
+        // Removes leftovers from earlier builds, or from a delete that was
+        // interrupted before its purge finished.
+        storage.purge_deleted_content();
         Ok(storage)
     }
 
@@ -153,6 +162,22 @@ impl Storage {
     ) -> Result<T, AppError> {
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         Ok(f(&conn)?)
+    }
+
+    /// Call after deleting user content. A `DELETE` alone leaves the old
+    /// text in the database pages and in the write-ahead log, so rebuild the
+    /// database and then truncate the log. Best effort: the delete has
+    /// already committed, so a failure is logged and retried at next open.
+    pub(crate) fn purge_deleted_content(&self) {
+        let busy = self.with(|c| {
+            c.execute_batch("VACUUM;")?;
+            c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        });
+        if !matches!(busy, Ok(0)) {
+            logging::error("storage.purge_incomplete", "");
+        }
     }
 
     fn backfill_model_path_ids(&self) -> Result<(), AppError> {
@@ -228,9 +253,9 @@ impl Storage {
             let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             mapped.collect()
         })?;
-        Ok(rows.into_iter().find_map(|(id, path)| {
-            (normalize_model_path(&path) == normalized).then_some(id)
-        }))
+        Ok(rows
+            .into_iter()
+            .find_map(|(id, path)| (normalize_model_path(&path) == normalized).then_some(id)))
     }
 
     fn stable_id_for_path(&self, normalized: &str) -> Result<String, AppError> {
@@ -518,14 +543,18 @@ impl Storage {
                 rusqlite::params![id],
             )?;
             Ok(())
-        })
+        })?;
+        self.purge_deleted_content();
+        Ok(())
     }
 
     pub fn clear_conversations(&self) -> Result<(), AppError> {
         self.with(|c| {
             c.execute_batch("DELETE FROM messages; DELETE FROM conversations;")?;
             Ok(())
-        })
+        })?;
+        self.purge_deleted_content();
+        Ok(())
     }
 
     // -- Messages ----------------------------------------------------------------
@@ -608,5 +637,142 @@ impl Storage {
             })?;
             rows.collect()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INSERT_IMAGE: &str = "INSERT INTO images
+        (id, model_id, prompt, negative_prompt, width, height, steps, cfg_scale,
+         seed, sampler, runtime_variant, file_name, file_size_bytes, duration_ms,
+         created_at)
+        VALUES (?1, NULL, ?2, ?3, 512, 512, 1, 7.0, 1, 'default', 'cpu', ?4, 1, 1, 't')";
+
+    struct TempDb(std::path::PathBuf);
+
+    impl TempDb {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("omnira-purge-{}", new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn open(&self) -> Storage {
+            Storage::open_at(&self.0.join("omnira.db")).unwrap()
+        }
+
+        /// Whether `needle` appears anywhere in the raw SQLite files.
+        fn contains(&self, needle: &str) -> bool {
+            ["omnira.db", "omnira.db-wal", "omnira.db-shm"]
+                .iter()
+                .any(|name| {
+                    std::fs::read(self.0.join(name))
+                        .unwrap_or_default()
+                        .windows(needle.len())
+                        .any(|w| w == needle.as_bytes())
+                })
+        }
+    }
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A conversation whose title and messages carry `marker`. Sizes vary so
+    /// that rows split pages and spill into overflow pages.
+    fn chat(s: &Storage, marker: &str) -> String {
+        let c = s
+            .create_conversation(&format!("title {marker}"), None)
+            .unwrap();
+        for len in [10, 700, 3000, 9000] {
+            let body = format!("{marker} ").repeat(len / (marker.len() + 1) + 1);
+            s.add_message(&c.id, MessageRole::User, &body, MessageStatus::Complete)
+                .unwrap();
+        }
+        c.id
+    }
+
+    fn image(s: &Storage, id: &str, marker: &str) {
+        s.with(|c| {
+            c.execute(
+                INSERT_IMAGE,
+                rusqlite::params![
+                    id,
+                    format!("prompt-{marker}"),
+                    format!("negative-{marker}"),
+                    format!("{id}.png")
+                ],
+            )
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn deleted_chats_leave_no_text_in_sqlite_files() {
+        let db = TempDb::new();
+        let s = db.open();
+        let ids: Vec<String> = (0..30)
+            .map(|i| chat(&s, &format!("chat-{i:02}-x")))
+            .collect();
+        for (i, id) in ids.iter().enumerate().step_by(2) {
+            s.delete_conversation(id).unwrap();
+            assert!(
+                !db.contains(&format!("chat-{i:02}-x")),
+                "chat {i} left behind"
+            );
+        }
+        // The other chats are untouched.
+        assert_eq!(s.list_conversations().unwrap().len(), 15);
+        assert_eq!(s.list_messages(&ids[1]).unwrap().len(), 4);
+
+        s.clear_conversations().unwrap();
+        assert!(!db.contains("chat-"));
+        drop(s);
+        assert!(!db.contains("chat-"));
+    }
+
+    #[test]
+    fn deleted_and_cleared_images_leave_no_prompt_in_sqlite_files() {
+        let db = TempDb::new();
+        let s = db.open();
+        image(&s, "one", "first");
+        image(&s, "two", "second");
+
+        s.delete_image("one", &db.0).unwrap();
+        assert!(!db.contains("prompt-first"));
+        assert!(!db.contains("negative-first"));
+        assert!(db.contains("prompt-second"));
+
+        s.clear_images(&db.0, false).unwrap();
+        assert!(!db.contains("prompt-second"));
+        assert!(!db.contains("negative-second"));
+    }
+
+    #[test]
+    fn open_purges_leftovers_from_earlier_builds() {
+        let db = TempDb::new();
+        let old = Connection::open(db.0.join("omnira.db")).unwrap();
+        old.execute_batch("PRAGMA journal_mode=WAL; PRAGMA secure_delete=OFF;")
+            .unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        old.execute(
+            INSERT_IMAGE,
+            rusqlite::params!["old", "prompt-legacy", "negative-legacy", "old.png"],
+        )
+        .unwrap();
+        old.execute("DELETE FROM images", []).unwrap();
+        drop(old);
+        assert!(
+            db.contains("prompt-legacy"),
+            "precondition: leftover exists"
+        );
+
+        let _s = db.open();
+        assert!(!db.contains("prompt-legacy"));
+        assert!(!db.contains("negative-legacy"));
     }
 }

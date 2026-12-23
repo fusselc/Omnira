@@ -111,6 +111,12 @@ metadata (timings, token counts). Never prompt or response content. See
 - Delete a single conversation.
 - Clear all conversations.
 - Remove a model registry entry (file untouched).
+- Deleting a conversation or image, or clearing all of either, also purges the
+  text from `omnira.db` and its write-ahead log (`secure_delete`, `VACUUM`,
+  then a truncating checkpoint). The same purge runs when the database opens,
+  which covers leftovers from earlier builds. This is not forensic erasure:
+  blocks freed on the drive, backups, and file-system snapshots are outside
+  Omnira's control.
 - Phase 7 storage layer (Step 4): delete an image removes its row, then its
   file (a failed file delete leaves the file for startup reconciliation and
   does not fail the delete); clear-all-images does the same per row, then
