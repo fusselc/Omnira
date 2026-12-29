@@ -1,128 +1,113 @@
 # Omnira
 
-Omnira is a Windows-first, local-first, open-source AI desktop app designed to make
-open-source AI feel as simple, polished, and approachable as the big cloud assistants --
-while preserving privacy, modularity, extensibility, and power-user control.
+**Local AI chat for Windows, using your own GGUF models.**
 
-**Simple by default. Powerful when desired. Open for everyone.**
+[![Windows tests](https://github.com/fusselc/Omnira/actions/workflows/windows-test.yml/badge.svg?branch=main)](https://github.com/fusselc/Omnira/actions/workflows/windows-test.yml)
+[![Rust audit](https://github.com/fusselc/Omnira/actions/workflows/rust-audit.yml/badge.svg?branch=main)](https://github.com/fusselc/Omnira/actions/workflows/rust-audit.yml)
+[![Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-## Current status
+Omnira is a Windows-first, local-first open-source desktop workspace. The
+current product focuses on making local AI chat approachable while preserving
+privacy, model ownership and power-user control.
 
-**Shipped on `main`:** Windows local GGUF chat through a managed `llama-server`
-runtime (Vulkan with CPU fallback), model registry, local persistence, Settings,
-Advanced Diagnostics, and a packaged internal alpha (`v0.1.0-alpha`). Maintainer
-Sign-Off is recorded in
-[docs/alpha-readiness-checklist.md](docs/alpha-readiness-checklist.md). Release
-notes: [docs/release-notes-0.1.0-alpha.md](docs/release-notes-0.1.0-alpha.md).
-Work on `main` since that tag (not yet a new release):
-[docs/release-notes-since-0.1.0-alpha.md](docs/release-notes-since-0.1.0-alpha.md).
+## What works today
 
-**Next approved engineering:** Phase 6 -- CUDA acceleration for the **existing
-ChatProvider only** (same Chat UI; accelerator detail in Advanced Diagnostics).
-In parallel, Phase 7 image generation is approved for **design and a headless
-backend spike only** ([ADR 0002](docs/adr/0002-image-provider-worker.md)).
-See [docs/roadmap.md](docs/roadmap.md) and
-[docs/capability-map.md](docs/capability-map.md).
+| Capability | Status on `main` |
+| --- | --- |
+| Local GGUF chat | Stream, stop, unload, and resume conversations |
+| Model registry | Reference existing files in place; remove an entry without deleting the file |
+| Local settings and history | SQLite storage, themes, diagnostics, redacted export |
+| Runtime selection | Vulkan or CPU; optional CUDA runtime for NVIDIA, with fallback |
+| Image generation / Create | In development; not available as an active release screen |
+| Voice, video, agents, RAG, plugins, ONNX/NPU | Planned or deferred; not shipped |
 
-**Not shipped:** image generation / Create. Create must not become an active
-visible screen until the Phase 7 done criteria in
-[docs/roadmap.md](docs/roadmap.md#phase-7-done-criteria) are met.
+The previous internal Windows alpha, `v0.1.0-alpha`, predates CUDA routing.
+[Its signed-off checklist](docs/alpha-readiness-checklist.md) is historical,
+not proof that a newer build or GPU has been tested. On current main, CUDA
+routing code has landed (Phase 6); CUDA binaries are opt-in for the build.
+The Phase 7 release criteria must pass before Create may be exposed.
+See the [roadmap](docs/roadmap.md) and [capability map](docs/capability-map.md).
 
-Nothing in the long-term vision section below is shipped unless listed under
-**Shipped** above.
+## Start here
 
-## What the MVP is (current scope)
+The current product uses an existing GGUF model file. Select it in Models and
+Omnira starts a managed local llama-server process. Ask a question, stop
+generation if needed, and reopen the app to resume the conversation. No
+separate Python, Docker, terminal service or account is needed in the installed
+app. No public installer download is promised here; the historical internal
+alpha and release evidence are described in the [release notes](docs/release-notes-0.1.0-alpha.md).
 
-The MVP does exactly one workflow, and does it well:
+### Build from source (Windows 10/11 x64)
 
-1. Install and launch Omnira -- no terminal, no Python, no Docker, no manual services.
-2. Select an existing local `.gguf` model file from the Models screen.
-3. Omnira launches and manages a local `llama-server` process automatically.
-4. Chat locally; assistant responses stream into the UI.
-5. Stop generation at any time.
-6. Close and reopen Omnira; previous conversations are still there.
-7. Everything runs locally. No telemetry, accounts, cloud sync, or external
-   network calls by default. Omnira works with the internet disconnected.
+Install Rust with the MSVC target, Node.js, Microsoft's C++ Build Tools, and
+WebView2. Follow [the full development guide](docs/development.md).
 
-MVP screens: **Chat**, **Models**, **Settings**, and **Advanced Diagnostics**.
+```powershell
+git clone https://github.com/fusselc/Omnira.git
+cd Omnira/apps/desktop
+npm ci
+powershell -ExecutionPolicy Bypass -File ../../scripts/packaging/fetch-llama-server.ps1
+npm run tauri:dev
+```
 
-The main UI says "Running locally". Technical details -- the selected accelerator
-(Vulkan or CPU today; CUDA when Phase 6 ships), ports, process state, logs --
-live in Advanced Diagnostics only.
+Add `-IncludeCuda` to the fetch command for the optional pinned CUDA runtime.
+The NVIDIA device and binary checks determine whether it enters the selection
+order. Runtime labels identify the selected executable variant, not measured
+GPU utilization. Driver support and actual acceleration need hardware testing.
 
-### Explicitly not in the MVP (and not shipped)
+For a browser-only UI preview (mocked backend), run `npm run dev` instead.
+It does not validate native inference. For an NSIS installer, follow the
+[build and release instructions](docs/development.md#build-a-release-bundle)
+and [QA checklist](docs/release-qa-checklist.md).
 
-Model downloads, Hugging Face browsing, image generation, multimodal chat or
-file understanding, voice, speech-to-text, text-to-speech, memory/RAG, document
-chat, agents, tool calling, workflow automation, video, music, third-party
-plugins, CUDA builds (until Phase 6), training, fine-tuning, web search, and
-cloud providers. These are documented as future direction only (see below).
+### Development checks
 
-## Capability map
+From `apps/desktop`:
 
-For a status index of shipped, next, deferred, later, and unscheduled
-capabilities -- including privacy defaults and agent/tool safety guardrails --
-see **[docs/capability-map.md](docs/capability-map.md)**.
+```powershell
+npm test
+npm run build
+cd src-tauri
+cargo test --locked --lib
+cargo test --locked --test storage_tests
+```
 
-Detailed architecture, ADRs, provider contracts, privacy rules, and the roadmap
-remain authoritative if anything conflicts with that index.
+GitHub Actions runs frontend and Windows Rust checks. Fixture-dependent runtime
+spikes and opt-in image tests may skip without models and engines; green CI
+is not evidence of installed GPU or disconnected operation.
 
-## How it works
+## Architecture
 
-Omnira is an orchestration layer over open-source AI runtimes -- not a replacement
-for llama.cpp, Ollama, LM Studio, ComfyUI, or similar tools.
+```mermaid
+flowchart LR
+    U["React + TypeScript UI"] <-->|"Typed IPC"| C["Tauri / Rust core"]
+    C --> R["Managed llama-server"]
+    C --> D["Local SQLite + settings"]
+    R --> M["Existing GGUF files"]
+```
 
-- **Tauri 2 desktop shell** with a **Rust core** that owns process supervision,
-  SQLite persistence, config, and typed IPC. There is no separate backend process
-  and no Python runtime.
-- **React + TypeScript + Tailwind CSS** frontend.
-- A bundled, pinned **llama-server** (llama.cpp) runtime in two variants today:
-  Vulkan (GPU acceleration on NVIDIA/AMD/Intel) with automatic CPU fallback.
-  Phase 6 will add a CUDA variant for the same ChatProvider.
-- `llama-server` binds to loopback only and requires a per-session API key.
-- Conversations, settings, and the model registry are stored locally under
-  `%LOCALAPPDATA%\Omnira\`. Models are referenced in place -- Omnira never copies
-  your multi-gigabyte model files, and removing a model from Omnira never deletes
-  the file.
+- Rust owns process supervision, persistence, configuration and typed IPC.
+- The managed llama-server listens on loopback with a per-session API key.
+- Conversations, settings and model registry live in `%LOCALAPPDATA%\Omnira\`.
+- No telemetry, account requirement or default external calls. Model inference
+  runs locally; model/runtime acquisition happens separately.
 
-See [docs/architecture.md](docs/architecture.md) for the full design and
-[ADR 0001](docs/adr/0001-rust-tauri-core-orchestrator.md) for the orchestrator
-decision. Alpha release verification: [alpha-readiness-checklist.md](docs/alpha-readiness-checklist.md).
+[Architecture](docs/architecture.md) · [Privacy](docs/privacy.md) · [Data ownership](docs/data-ownership-and-storage.md) · [Security](SECURITY.md)
 
-## Long-term vision (not current features)
+## Project direction
 
-Omnira's long-term goal is a unified local AI workstation: one app that routes
-each model and task to the best-fit open-source runtime -- llama.cpp/GGUF for
-LLM chat and agents, Windows ML/ONNX for vision, audio, and NPU acceleration on
-Copilot+ PCs, and CUDA/TensorRT for heavy GPU workloads like large LLMs,
-diffusion, and video generation -- all behind one calm interface.
+Omnira aims to route different models and tasks through the best-fit local
+open-source runtimes. CUDA chat was added to the existing ChatProvider; image
+generation, Windows ML/ONNX, voice, RAG, agents and other providers are subject
+to the separate, ordered [roadmap](docs/roadmap.md) and explicit acceptance gates.
+None of those future features are advertised as current capability.
 
-That is a direction, not a promise of current functionality. Status and phase
-order live in [docs/capability-map.md](docs/capability-map.md),
-[docs/roadmap.md](docs/roadmap.md), and
-[docs/runtimes-and-routing.md](docs/runtimes-and-routing.md).
+## Contributing and license
 
-## Documentation
+Read [CONTRIBUTING.md](CONTRIBUTING.md), the [development guide](docs/development.md),
+and [the runtime decisions](docs/runtimes-and-routing.md). File supported feature
+requests and bugs via GitHub Issues; report vulnerabilities privately using
+[SECURITY.md](SECURITY.md).
 
-- [Vision](docs/vision.md) -- what Omnira is, who it is for, and what it is not
-- [Capability map](docs/capability-map.md) -- navigation and status index
-- [Architecture](docs/architecture.md) -- desktop shell, Rust core, managed runtime
-- [ADR 0001](docs/adr/0001-rust-tauri-core-orchestrator.md) -- Rust core vs Python sidecar
-- [Alpha readiness checklist](docs/alpha-readiness-checklist.md) -- pre-release verification
-- [Roadmap](docs/roadmap.md) -- MVP phases and post-MVP capabilities
-- [ChatProvider](docs/chat-provider.md) -- the MVP provider contract
-- [Packaging and process model](docs/packaging-process-model.md)
-- [Security policy](SECURITY.md) -- how to report vulnerabilities
-- [Local security boundary](docs/local-security-boundary.md)
-- [Data ownership and storage](docs/data-ownership-and-storage.md)
-- [Design principles](docs/design-principles.md)
-- [Runtimes and routing](docs/runtimes-and-routing.md) -- long-term runtime strategy
-- [Development](docs/development.md) -- building Omnira from source
-- [Privacy](docs/privacy.md) -- the local-first promise, in plain language
-- [Contributing](CONTRIBUTING.md)
-
-## License
-
-Omnira is licensed under the [Apache License 2.0](LICENSE). Bundled third-party
-components (including llama.cpp, MIT licensed) are attributed in
+Apache License 2.0. Bundled third-party components are attributed in
 [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).

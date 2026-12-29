@@ -55,9 +55,9 @@ export function variantBadge(
 ): VariantBadge {
   switch (variant) {
     case "cuda":
-      return { label: "GPU acceleration (CUDA)", tone: "cuda" };
+      return { label: "CUDA runtime", tone: "cuda" };
     case "vulkan":
-      return { label: "GPU acceleration (Vulkan)", tone: "vulkan" };
+      return { label: "Vulkan runtime", tone: "vulkan" };
     case "cpu":
       return { label: "CPU mode", tone: "cpu" };
     case null:
@@ -68,7 +68,12 @@ export function variantBadge(
     }
   }
   if (acceleratorLabel) {
-    return { label: acceleratorLabel, tone: toneFromAcceleratorLabel(acceleratorLabel) };
+    const tone = toneFromAcceleratorLabel(acceleratorLabel);
+    // Older core builds may report a GPU label without verifying offload.
+    if (tone === "cuda" || tone === "vulkan") {
+      return { label: tone === "cuda" ? "CUDA runtime" : "Vulkan runtime", tone };
+    }
+    return { label: acceleratorLabel, tone };
   }
   return { label: "Not running", tone: "none" };
 }

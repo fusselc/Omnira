@@ -196,8 +196,8 @@ export function Models({
                       <span
                         className="rounded-full bg-accent-success/15 px-2 py-0.5 text-[11px] text-accent-success"
                         title={
-                          runtime.accelerator_label
-                            ? `Engine: ${runtime.engine_label ?? "llama.cpp"} · Mode: ${runtime.accelerator_label}`
+                          runtime.engine_label
+                            ? `Engine: ${runtime.engine_label}`
                             : undefined
                         }
                       >

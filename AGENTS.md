@@ -4,7 +4,7 @@ This file is the canonical repository-wide instruction source for coding agents 
 
 ## Project Scope
 
-- Shipped scope on `main` is Windows-first local GGUF chat only (Vulkan/CPU
+- Shipped scope on `main` is Windows-first local GGUF chat only (optional CUDA, Vulkan/CPU
   managed `llama-server`), plus model registry, local persistence, Settings, and
   Advanced Diagnostics.
 - The runtime stack is Tauri 2, React, TypeScript, Tailwind CSS, and a Rust core.
@@ -24,8 +24,8 @@ Before starting post-alpha work, read:
 The capability map is an index only. If it conflicts with ADRs, provider
 contracts, privacy rules, packaging docs, or the roadmap, those documents win.
 
-**Next approved engineering:** Phase 6 CUDA acceleration for the existing
-ChatProvider only, and, in parallel, Phase 7 image generation **design +
+**Current engineering:** Phase 6 CUDA routing for the existing ChatProvider
+has landed on main (optional runtime). Phase 7 image generation **design +
 headless spike** (status: Next approved (design + headless spike)). Phase 7
 work follows the ordered steps in
 [docs/phase7-implementation-plan.md](docs/phase7-implementation-plan.md), the
@@ -66,8 +66,8 @@ multimodal understanding. That capability requires an explicit design decision
   complete by its documented criteria (Phase 7 Create stays hidden until the
   Phase 7 done criteria pass).
 - Main UI copy should say "Running locally", not "GPU accelerated".
-- Advanced Diagnostics may name runtime variants such as Vulkan or CPU today;
-  CUDA only after Phase 6 lands on `main`.
+- Advanced Diagnostics may identify CUDA, Vulkan and CPU runtime variants;
+  variant selection is not evidence of measured GPU utilization.
 
 ## Agent / tool safety (future guardrail only)
 

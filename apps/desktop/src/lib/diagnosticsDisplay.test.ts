@@ -42,17 +42,17 @@ describe("engine display", () => {
 
   it("labels the accelerator honestly", () => {
     expect(variantBadge("cuda", "GPU (CUDA)")).toEqual({
-      label: "GPU acceleration (CUDA)",
+      label: "CUDA runtime",
       tone: "cuda",
     });
-    expect(variantBadge("vulkan", "GPU (Vulkan)").label).toBe("GPU acceleration (Vulkan)");
+    expect(variantBadge("vulkan", "GPU (Vulkan)").label).toBe("Vulkan runtime");
     expect(variantBadge("cpu", "CPU").label).toBe("CPU mode");
     expect(variantBadge(null, null).label).toBe("Not running");
   });
 
   it("does not treat every non-CPU accelerator label as Vulkan", () => {
-    expect(variantBadge(null, "GPU (CUDA)").tone).toBe("cuda");
-    expect(variantBadge(null, "GPU (Vulkan)").tone).toBe("vulkan");
+    expect(variantBadge(null, "GPU (CUDA)")).toEqual({ label: "CUDA runtime", tone: "cuda" });
+    expect(variantBadge(null, "GPU (Vulkan)")).toEqual({ label: "Vulkan runtime", tone: "vulkan" });
     expect(variantBadge(null, "CPU").tone).toBe("cpu");
     expect(variantBadge(null, "Unknown accelerator").tone).toBe("none");
   });
