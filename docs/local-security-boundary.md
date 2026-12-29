@@ -79,7 +79,7 @@ Configured in Phase 1 from the first scaffold; audited in
   Release builds therefore ship without devtools support; debug/`tauri dev`
   builds may still allow inspector access per Tauri defaults.
 
-### Planned: Phase 7 image worker (not shipped)
+### Phase 7 image worker (implemented; Create not shipped)
 
 Recorded with maintainer sign-off in
 [ADR 0002](adr/0002-image-provider-worker.md); contract in
@@ -93,7 +93,8 @@ Recorded with maintainer sign-off in
   Layer 2 above (loopback bind, per-session key).
 - The webview never talks to the image worker. Images reach the UI only through
   typed Tauri commands, as `data:` URLs, so the CSP above is unchanged.
-- Step 4 (storage layer, still not shipped): image model files are sniffed by
+- Storage layer (Step 4, landed on `main`; Create is not a shipped screen):
+  image model files are sniffed by
   bounded header reads only. Pickle-based checkpoints (`.ckpt` / `.pt` /
   `.pth`, by extension and by zip/pickle magic) are rejected without ever
   being deserialized, and hostile header lengths/counts are rejected before

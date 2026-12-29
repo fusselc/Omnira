@@ -9,11 +9,12 @@ Contributions are evaluated against these principles, in this order:
 
 1. **Scope discipline.** Shipped scope is local GGUF chat on Windows (optional CUDA, Vulkan/CPU
    managed `llama-server`). Phase 6 CUDA routing for the existing ChatProvider
-   has landed on main. **Next approved engineering** is Phase 7
-   image generation design and headless backend work following
-   `docs/phase7-implementation-plan.md` (Create stays hidden until the Phase 7
-   done criteria in `docs/roadmap.md` pass) -- see `AGENTS.md`,
-   `docs/roadmap.md`, and `docs/capability-map.md`. Phase 8 and later (voice,
+   has landed on main. **Current engineering** is Phase 7 image generation,
+   which is in progress on `main` (backend, packaging, IPC, and a hidden
+   dev-only Create route) following `docs/phase7-implementation-plan.md`.
+   Create stays hidden until the Phase 7 done criteria in `docs/roadmap.md`
+   pass -- see `AGENTS.md`, `docs/roadmap.md`, and `docs/capability-map.md`.
+   Phase 8 and later (voice,
    RAG, agents, downloads, plugins, ONNX/NPU, and other later work) stay
    documented but are not accepted as code until their phase begins. PRs that expand active scope will be declined, even if
    well written.

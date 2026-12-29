@@ -15,8 +15,8 @@ Everything lives under `%LOCALAPPDATA%\Omnira\`:
 | `logs\` | Local, prompt-free logs | Rotated text files |
 | `diagnostics\` | Optional export reports | JSON |
 
-**Phase 7 storage layer (Step 4, Rust core only -- no shipped feature, no
-Create UI):** generated images under `images\`, a per-job
+**Phase 7 storage layer (Step 4 has landed; Create is not a shipped
+screen):** generated images under `images\`, a per-job
 `images\.staging\<job_id>\` directory, and `image_models` / `images` tables in
 `data\omnira.db` (created with `CREATE TABLE IF NOT EXISTS`, so opening an
 existing database adds them without touching chat rows). Image model files

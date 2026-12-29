@@ -25,9 +25,11 @@ The capability map is an index only. If it conflicts with ADRs, provider
 contracts, privacy rules, packaging docs, or the roadmap, those documents win.
 
 **Current engineering:** Phase 6 CUDA routing for the existing ChatProvider
-has landed on main (optional runtime). Phase 7 image generation **design +
-headless spike** (status: Next approved (design + headless spike)). Phase 7
-work follows the ordered steps in
+has landed on main (optional runtime). Phase 7 image generation is
+**in progress (Create hidden)**: the headless spike, worker packaging,
+supervisor, storage, IPC, and a hidden dev-only Create route have landed
+on `main`. Create is not a shipped screen. Remaining Phase 7 work follows
+the ordered steps in
 [docs/phase7-implementation-plan.md](docs/phase7-implementation-plan.md), the
 runtime decision in
 [docs/adr/0002-image-provider-worker.md](docs/adr/0002-image-provider-worker.md),

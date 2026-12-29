@@ -8,7 +8,7 @@ API in MVP. Long-term capability interfaces (`EmbeddingProvider`,
 `WorkflowProvider`, `VideoProvider`, `MusicAudioProvider`,
 `WebSearchProvider`) are documented in `docs/runtimes-and-routing.md` only,
 except `ImageProvider`, which has its own Phase 7 contract in
-`docs/image-provider.md` (not shipped; does not change this contract).
+`docs/image-provider.md` (Create is not shipped; the contract does not change this ChatProvider).
 Status and phase ordering live in `docs/roadmap.md` and the navigation index
 `docs/capability-map.md` (canonical docs win on conflict).
 
