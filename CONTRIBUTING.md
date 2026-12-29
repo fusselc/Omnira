@@ -7,9 +7,9 @@ run and what we expect from contributions.
 
 Contributions are evaluated against these principles, in this order:
 
-1. **Scope discipline.** Shipped scope is local GGUF chat on Windows (Vulkan/CPU
-   managed `llama-server`). **Next approved engineering** is Phase 6 CUDA
-   acceleration for the existing ChatProvider only, plus, in parallel, Phase 7
+1. **Scope discipline.** Shipped scope is local GGUF chat on Windows (optional CUDA, Vulkan/CPU
+   managed `llama-server`). Phase 6 CUDA routing for the existing ChatProvider
+   has landed on main. **Next approved engineering** is Phase 7
    image generation design and headless backend work following
    `docs/phase7-implementation-plan.md` (Create stays hidden until the Phase 7
    done criteria in `docs/roadmap.md` pass) -- see `AGENTS.md`,
@@ -39,7 +39,8 @@ Contributions are evaluated against these principles, in this order:
   Do not invent ad hoc error strings.
 - Documentation and UI copy use plain language and ASCII-safe punctuation.
 - Main UI copy says "Running locally", never "GPU accelerated". Accelerator
-  details (Vulkan/CPU) appear only in Advanced Diagnostics.
+  details (CUDA/Vulkan/CPU runtime variants) appear only in Advanced Diagnostics;
+  variant names do not verify actual GPU utilization.
 
 ## How to contribute
 

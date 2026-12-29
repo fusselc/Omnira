@@ -61,7 +61,8 @@ export function DiagnosticsRuntimePanel({
       <h2 className="text-sm font-semibold">Local runtime</h2>
       <p className="mt-0.5 text-xs text-brand-textMuted">
         How Omnira is running your model on this computer. The main Chat screen
-        only shows &ldquo;Running locally&rdquo; and the engine name.
+        only shows &ldquo;Running locally&rdquo; and the engine name. CUDA and Vulkan
+        identify the selected runtime; GPU utilization is not measured here.
       </p>
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -115,7 +116,7 @@ export function DiagnosticsRuntimePanel({
         />
         <DetailRow
           label="Mode"
-          value={runtime.accelerator_label ?? "Not running"}
+          value={badge.label}
         />
         <DetailRow
           label="Context size"

@@ -765,8 +765,8 @@ pub fn variant_dir_name(variant: RuntimeVariant) -> &'static str {
 
 pub fn accelerator_label(variant: RuntimeVariant) -> &'static str {
     match variant {
-        RuntimeVariant::Cuda => "GPU (CUDA)",
-        RuntimeVariant::Vulkan => "GPU (Vulkan)",
+        RuntimeVariant::Cuda => "CUDA runtime",
+        RuntimeVariant::Vulkan => "Vulkan runtime",
         RuntimeVariant::Cpu => "CPU",
     }
 }
@@ -1177,8 +1177,8 @@ mod tests {
 
     #[test]
     fn accelerator_label_names_cuda_for_diagnostics() {
-        assert_eq!(accelerator_label(RuntimeVariant::Cuda), "GPU (CUDA)");
-        assert_eq!(accelerator_label(RuntimeVariant::Vulkan), "GPU (Vulkan)");
+        assert_eq!(accelerator_label(RuntimeVariant::Cuda), "CUDA runtime");
+        assert_eq!(accelerator_label(RuntimeVariant::Vulkan), "Vulkan runtime");
         assert_eq!(accelerator_label(RuntimeVariant::Cpu), "CPU");
     }
 

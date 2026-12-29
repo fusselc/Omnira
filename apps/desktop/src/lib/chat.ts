@@ -88,6 +88,7 @@ function startDirectStream(
 ): StreamHandle {
   const controller = new AbortController();
   let cancelled = false;
+  let cancelProxy: (() => void) | null = null;
 
   (async () => {
     let endpoint;
@@ -189,8 +190,6 @@ function startDirectStream(
       }
     }
   })();
-
-  let cancelProxy: (() => void) | null = null;
 
   return {
     cancel: () => {

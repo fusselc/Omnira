@@ -24,7 +24,7 @@ Use this checklist to perform final manual QA sweeps before tagging and publishi
 - [ ] Verify that the visual loading state displaying "Starting local model..." appears.
 - [ ] Confirm that the model starts up and transitions to "Ready when you are" or opens the chat inputs.
 - [ ] While the model loads, confirm that **no console or Windows Terminal window appears** at any point, and that none is left open once the model is ready (Task Manager shows a single `llama-server.exe` under `omnira.exe`).
-- [ ] Confirm the status pill reads "Running locally · llama.cpp" and its tooltip names the mode (CPU or GPU (Vulkan)).
+- [ ] Confirm the status pill reads "Running locally · llama.cpp" and its tooltip names only the engine. In Advanced Diagnostics, confirm the selected variant is identified as "CPU mode", "Vulkan runtime", or "CUDA runtime". Verify actual GPU utilization separately with the OS GPU monitor and the runtime logs; an executable variant label is not evidence of offload.
 - [ ] With Discord/Steam/RTSS running, load a model — Vulkan must succeed with no ErrorDeviceLost.
 - [ ] Send a message (e.g. "Say hello in one short sentence").
 - [ ] Verify that token generation streams back in real-time.
