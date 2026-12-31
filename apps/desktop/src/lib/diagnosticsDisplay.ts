@@ -79,24 +79,13 @@ export function variantBadge(
   return { label: "Not running", tone: "none" };
 }
 
-/** Image engine badge: the working variant, or why there is none. */
+/** Share Chat's variant labels, but keep the image probe's two idle states. */
 export function imageVariantBadge(status: ImageRuntimeStatus): VariantBadge {
-  const { variant } = status;
-  switch (variant) {
-    case "vulkan":
-      return { label: "GPU acceleration (Vulkan)", tone: "vulkan" };
-    case "cpu":
-      return { label: "CPU mode", tone: "cpu" };
-    case null:
-      return {
-        label: status.last_error ? "Unavailable" : "Not checked yet",
-        tone: "none",
-      };
-    default: {
-      const _exhaustive: never = variant;
-      return _exhaustive;
-    }
-  }
+  if (status.variant !== null) return variantBadge(status.variant, null);
+  return {
+    label: status.last_error ? "Unavailable" : "Not checked yet",
+    tone: "none",
+  };
 }
 
 /** Infer badge tone from a core accelerator_label when variant is missing. */

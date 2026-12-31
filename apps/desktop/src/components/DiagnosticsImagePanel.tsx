@@ -18,7 +18,7 @@ export function DiagnosticsImagePanel({ status }: { status: ImageRuntimeStatus }
           <dd className="mt-0.5 select-text text-sm">stable-diffusion.cpp (sd-cli)</dd>
         </div>
         <div>
-          <dt className="text-xs text-brand-textMuted">Mode</dt>
+          <dt className="text-xs text-brand-textMuted">Selected runtime</dt>
           <dd className="mt-1">
             <span
               className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${variantBadgeClass(badge.tone)}`}
@@ -30,8 +30,8 @@ export function DiagnosticsImagePanel({ status }: { status: ImageRuntimeStatus }
       </dl>
       {status.variant === "vulkan" && (
         <p className="mt-3 text-xs text-brand-textMuted">
-          If this computer has no working Vulkan graphics driver, this engine
-          uses the CPU instead.
+          This label identifies the selected runtime, not measured GPU usage.
+          Without a working Vulkan driver, the engine can run on the CPU.
         </p>
       )}
       {status.last_error && (

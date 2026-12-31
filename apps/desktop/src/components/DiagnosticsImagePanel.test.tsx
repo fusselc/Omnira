@@ -21,10 +21,13 @@ describe("DiagnosticsImagePanel", () => {
     expect(html).not.toContain("Vulkan");
   });
 
-  it("does not promise a GPU: the Vulkan engine falls back to CPU silently", () => {
+  it("distinguishes a Vulkan runtime from measured GPU use", () => {
     const html = render({ variant: "vulkan" });
-    expect(html).toContain("GPU acceleration (Vulkan)");
-    expect(html).toContain("uses the CPU instead");
+    expect(html).toContain("Selected runtime");
+    expect(html).toContain("Vulkan runtime");
+    expect(html).not.toContain("GPU acceleration");
+    expect(html).toContain("not measured GPU usage");
+    expect(html).toContain("can run on the CPU");
   });
 
   it("shows the last error with its detail", () => {

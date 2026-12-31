@@ -116,10 +116,10 @@ describe("imageVariantBadge", () => {
     last_error: null,
   };
 
-  it("names the working image variant", () => {
+  it("names the selected image runtime without claiming GPU offload", () => {
     const working = { ...unchecked, available: true };
     expect(imageVariantBadge({ ...working, variant: "vulkan" })).toEqual({
-      label: "GPU acceleration (Vulkan)",
+      label: "Vulkan runtime",
       tone: "vulkan",
     });
     expect(imageVariantBadge({ ...working, variant: "cpu" })).toEqual({
