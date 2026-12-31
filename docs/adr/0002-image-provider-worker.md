@@ -1,6 +1,6 @@
 # ADR 0002: stable-diffusion.cpp as the Phase 7 image worker
 
-- **Status:** Accepted (design; implementation gated by the Phase 7 spike)
+- **Status:** Accepted (spike GO recorded 2026-12-11; Create remains hidden until the Phase 7 done criteria pass)
 - **Date:** 2026-10-23
 - **Deciders:** Omnira maintainers
 
@@ -10,7 +10,10 @@ Phase 7 adds local image generation behind a new `ImageProvider` (contract:
 [docs/image-provider.md](../image-provider.md)). The roadmap allows Phase 7
 design, a headless spike, and Rust-core backend work to run in parallel with
 Phase 6 CUDA, while the Create screen stays hidden until the done criteria in
-[docs/roadmap.md](../roadmap.md) pass.
+[docs/roadmap.md](../roadmap.md) pass. The spike GO is recorded in
+[phase7-spike.md](../evidence/phase7-spike.md). Phase 6 CUDA routing and the
+Phase 7 backend plus hidden Create route have since landed on `main`; Create
+is still not a shipped screen.
 
 Constraints that any choice must satisfy:
 

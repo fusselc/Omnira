@@ -1,8 +1,11 @@
 # Phase 7 Implementation Plan -- Image Generation
 
-Ordered, PR-sized steps for Phase 7. Status: **Next approved (design + headless
-spike)**, in parallel with Phase 6 under the sequencing rule in
-[roadmap.md](roadmap.md). The runtime decision is
+Ordered, PR-sized steps for Phase 7. Status: **In progress (Create hidden)**.
+Steps 0 through 6 have landed on `main`. Step 7 evidence is recorded, with
+remaining maintainer gaps listed in
+[evidence/phase7-step7-manual-checks.md](evidence/phase7-step7-manual-checks.md).
+Step 8 (un-hide Create) stays blocked until every Phase 7 done criterion
+passes. Phase 6 CUDA routing has already landed. The runtime decision is
 [ADR 0002](adr/0002-image-provider-worker.md); the contract is
 [image-provider.md](image-provider.md).
 

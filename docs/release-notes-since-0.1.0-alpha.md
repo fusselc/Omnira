@@ -11,6 +11,12 @@ This is a working summary of user-visible work already on `main` since the
 internal alpha. It is not a tagged release and does not replace
 [release-notes-0.1.0-alpha.md](release-notes-0.1.0-alpha.md).
 
+**Current `main` after this snapshot:** Phase 6 CUDA routing for the existing
+ChatProvider has landed (optional runtime; CUDA binaries remain opt-in).
+Phase 7 image generation is in progress with Create hidden. See
+[roadmap.md](roadmap.md) and [capability-map.md](capability-map.md). The
+sections below remain the notes as of `ecdb4cf`.
+
 ## Proposed next tag
 
 **`v0.1.1-alpha`**
@@ -83,8 +89,8 @@ older loaders treat the variables as a no-op.
 ### Docs (not installer-facing)
 
 - [capability-map.md](capability-map.md) is the navigation / status index
-  (shipped vs next vs deferred). Phase 6 CUDA is still next approved, not
-  shipped.
+  (shipped vs next vs deferred). At this snapshot, Phase 6 CUDA was still
+  next approved, not shipped.
 
 ### Not user-visible (on `main`, for completeness)
 

@@ -26,16 +26,18 @@ Power exists, but it waits to be asked for.
   processing, and copy must not overpromise.
 - The main UI **does** name the engine honestly: the status pill reads
   "Running locally · llama.cpp" so it never looks like nothing is running, and
-  it never claims an engine Omnira does not ship (no ONNX, no CUDA in MVP).
+  it never claims an engine Omnira does not ship (no ONNX). CUDA, when
+  selected, is named only in Advanced Diagnostics.
 - The main UI may say the engine is **on CPU** when it is (the dismissible
   "Running on CPU" notice), because hiding a slower mode would be dishonest.
   That notice must not compare Chat against "GPU acceleration" or name
   backends; it only says responses may take longer on this computer. It does
   not otherwise name GPU vendors or backends.
-- Advanced Diagnostics is the place that names the accelerator in full:
-  "GPU acceleration (Vulkan)" or "CPU mode", plus the fallback reason
+- Advanced Diagnostics is the place that names the selected runtime variant:
+  "CUDA runtime", "Vulkan runtime", or "CPU mode", plus the fallback reason
   (including the engine's startup output when a variant failed) and the
-  "Try GPU acceleration again" control.
+  "Try GPU acceleration again" control. A variant label is not evidence of
+  measured GPU utilization.
 - Plain language over jargon everywhere. "Model file is missing" beats
   "registry dereference failed".
 - Privacy language is concrete: "Nothing leaves your computer", not marketing

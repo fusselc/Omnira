@@ -14,7 +14,7 @@ canonical docs remain authoritative on conflict).
 |---|---|
 | **Shipped** | On `main` as part of the current alpha product. |
 | **Next approved** | Approved for the next implementation work. |
-| **Next approved (design + headless spike)** | Scoped approval: design docs, a headless spike, Rust-core backend work, and a dev-build-only hidden route. No user-visible feature ships until the phase's done criteria pass. |
+| **In progress (Create hidden)** | Phase 7 implementation has landed on `main` through the hidden dev-only Create route. Create is not a visible screen until the phase's done criteria pass. |
 | **Deferred** | Planned but blocked until prior work and done-criteria are met. |
 | **Later** | On this table after next approved / deferred work. |
 | **Unscheduled** | Direction without a fixed phase number. |
@@ -23,7 +23,7 @@ canonical docs remain authoritative on conflict).
 
 **Current snapshot:** Phases 0–5 / packaged alpha and Phase 6 CUDA for the
 existing ChatProvider are **Shipped**. Phase 7 image generation is
-**Next approved (design + headless spike)**; Create is not a visible screen
+**In progress (Create hidden)**; Create is not a visible screen
 until the [Phase 7 done criteria](#phase-7-done-criteria) are met.
 Phases 8–12 are **Later**. See [capability-map.md](capability-map.md) for the
 full index, including multimodal chat / file understanding (requires design
@@ -117,7 +117,7 @@ and `docs/capability-map.md` for status.
 | Phase | Focus | Runtime pillar | New UI (minimum) | Status |
 |---|---|---|---|---|
 | 6 | CUDA llama.cpp for LLMs (existing ChatProvider only) | High-performance GPU (LLM) | None (same Chat; faster path visible in Diagnostics) | **Shipped** |
-| 7 | Image generation | Managed stable-diffusion.cpp worker ([ADR 0002](adr/0002-image-provider-worker.md)) | Create (image) -- only after the Phase 7 done criteria | **Next approved (design + headless spike)** |
+| 7 | Image generation | Managed stable-diffusion.cpp worker ([ADR 0002](adr/0002-image-provider-worker.md)) | Create (image) -- only after the Phase 7 done criteria | **In progress (Create hidden)** |
 | 8 | Windows ML / ONNX | Windows-native (vision, audio, NPU) | Create (vision/audio tasks) | **Later** |
 | 9 | Video generation | CUDA/TensorRT | Create (video) | **Later** |
 | 10 | Agents, tool calling, RAG, memory, document chat | llama.cpp + embeddings | Memory/RAG, Agents screens | **Later** |
@@ -136,8 +136,10 @@ Hardware-aware routing for ONNX/NPU continues in later phases.
 - Until the Phase 7 done criteria below pass, Phase 7 work is limited to:
   design documents, the headless worker spike, pinning the worker in the
   packaging fetch script, Rust-core backend work (supervision, storage, IPC),
-  and a **dev-build-only hidden** Create route
-  with no navigation entry, excluded from release bundles.
+  a **dev-build-only hidden** Create route
+  with no navigation entry, excluded from release bundles, and the remaining
+  Step 7 acceptance evidence. Those implementation steps have landed on
+  `main`; Create stays hidden until every done criterion passes.
 - **Create is not a visible screen** in any release build until every Phase 7
   done criterion is met.
 - Phase 7 PRs must not regress Chat or Phase 6. Changes to shared seams

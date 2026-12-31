@@ -1,9 +1,9 @@
 # ImageProvider -- Phase 7 Provider Contract
 
-**Status:** Phase 7 is **Next approved (design + headless spike)**. Nothing in
-this contract is shipped. The Create screen must not become an active visible
-screen until the Phase 7 done criteria in [roadmap.md](roadmap.md) pass. The
-runtime decision is recorded in
+**Status:** Phase 7 is **In progress (Create hidden)**. The contract is
+implemented on `main` behind a hidden dev-only Create route. The Create screen
+must not become an active visible screen until the Phase 7 done criteria in
+[roadmap.md](roadmap.md) pass. The runtime decision is recorded in
 [ADR 0002](adr/0002-image-provider-worker.md); the ordered work is in
 [phase7-implementation-plan.md](phase7-implementation-plan.md).
 
@@ -81,8 +81,9 @@ plain-language status ("Loading model...", "Generating...", "Running locally").
 
 ### Variant probe ("health gating")
 
-- Order: Vulkan, then CPU (AVX2). CUDA is added only after the Phase 6
-  distribution decision (ADR 0002 D6).
+- Order: Vulkan, then CPU (AVX2). Phase 6 CUDA routing for Chat has landed;
+  CUDA for the image worker still follows the Phase 6 distribution decision
+  (ADR 0002 D6) and is not fetched today.
 - The probe runs the pinned binary with `--version` and checks the exit
   status. A variant that fails to start, or whose first real job fails
   before sampling with a device/backend error, falls back once to the next

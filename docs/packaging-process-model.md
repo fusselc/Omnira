@@ -96,8 +96,9 @@ is pruned (ADR 0002 D3 ships no listening server). Tauri maps
 `runtimes/sd-cpu`. The upstream CUDA 12 sd artifacts from the same release
 are reference-only (measured in the spike evidence, ~1 GB combined) and are
 not fetched; they follow the Phase 6 distribution decision above. The Phase
-7 Step 3 supervisor (`image_runtime.rs`, Rust core only, not yet wired to
-IPC) resolves `runtimes/sd-<variant>/sd-cli.exe` bundled resources first,
+7 supervisor (`image_runtime.rs`) is wired to image IPC on `main`; Create
+stays a hidden dev-only route. The supervisor resolves
+`runtimes/sd-<variant>/sd-cli.exe` bundled resources first,
 then the dev `binaries/sd-<variant>/` layout, probes with `--version`
 (Vulkan, then CPU, respecting the recorded working variant), and spawns
 per-job workers into the Job Object with `CREATE_NO_WINDOW` and the Vulkan

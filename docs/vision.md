@@ -65,12 +65,12 @@ Phase 8 computer-vision tasks, and **not** RAG. It has no fixed phase until a
 design decision exists; do not treat it as shipped or as a silent Chat
 extension.
 
-The shipped product is intentionally narrow: local GGUF chat only (Vulkan/CPU).
+The shipped product is intentionally narrow: local GGUF chat only, with
+optional CUDA routing on `main` in addition to Vulkan and CPU.
 Public messaging must always separate current shipped status from long-term
-vision. Phase 6 CUDA for ChatProvider is next approved; Phase 7 image
-generation is approved for design and a headless spike in parallel, and Create
-stays hidden until the Phase 7 done criteria in [roadmap.md](roadmap.md) are
-met.
+vision. Phase 6 CUDA for ChatProvider has landed. Phase 7 image
+generation is in progress on `main`, and Create stays hidden until the
+Phase 7 done criteria in [roadmap.md](roadmap.md) are met.
 
 ## 6. Non-goals
 
