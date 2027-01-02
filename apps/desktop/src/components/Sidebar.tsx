@@ -29,6 +29,7 @@ export function Sidebar({
           <button
             key={id}
             onClick={() => onSelect(id)}
+            aria-current={active === id ? "page" : undefined}
             className={`flex items-center gap-3 rounded-lg px-3 py-2 text-left text-sm transition-colors ${
               active === id
                 ? "bg-accent-primary/15 text-accent-primary"
