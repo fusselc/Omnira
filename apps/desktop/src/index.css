@@ -28,8 +28,25 @@
 }
 
 @layer base {
+  button:focus-visible,
+  select:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #818cf8;
+    outline-offset: 2px;
+  }
+
+  .light-theme :focus-visible {
+    outline-color: #4338ca;
+  }
+
   body {
     @apply bg-brand-deep text-zinc-100 font-sans antialiased overflow-hidden select-none;
+  }
+
+  /* Model names and long pasted identifiers must not widen the webview. */
+  main {
+    overflow-wrap: anywhere;
   }
 
   /*

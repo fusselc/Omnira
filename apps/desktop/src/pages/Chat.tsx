@@ -66,6 +66,7 @@ export function Chat({
   // Renaming & Fallback states
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
+  const discardRename = useRef(false);
   const [dismissedFallback, setDismissedFallback] = useState(false);
   const [startingModel, setStartingModel] = useState(false);
 
@@ -223,9 +224,11 @@ export function Chat({
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || !stickToBottomRef.current) return;
+    // A display:none thread has no scroll height. Catch up when it becomes
+    // visible again, unless the reader deliberately scrolled away.
+    if (!visible || !el || !stickToBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [messages, streamingText]);
+  }, [visible, messages, streamingText]);
 
   useEffect(() => {
     if (!visible) return;
@@ -320,6 +323,7 @@ export function Chat({
   const startRename = (convo: Conversation, e: React.MouseEvent | React.KeyboardEvent) => {
     e.stopPropagation();
     if (generating) return; // cannot conflict with active streaming
+    discardRename.current = false;
     setEditingId(convo.id);
     setEditTitle(convo.title);
   };
@@ -503,7 +507,7 @@ export function Chat({
   return (
     <div className="flex h-full">
       {/* Conversation list */}
-      <aside className="flex w-64 shrink-0 flex-col border-r border-brand-border bg-brand-card/30">
+      <aside className="flex w-56 shrink-0 flex-col border-r border-brand-border bg-brand-card/30 xl:w-64">
         <div className="flex items-center justify-between px-4 py-3">
           <h2 className="text-sm font-medium text-brand-textMuted">Conversations</h2>
           <button
@@ -526,10 +530,13 @@ export function Chat({
             <div
               key={c.id}
               tabIndex={0}
+              aria-current={c.id === activeId ? "true" : undefined}
               onKeyDown={(e) => {
                 if (e.key === "Escape" && pendingDelete?.id === c.id) {
                   e.preventDefault();
+                  e.stopPropagation();
                   cancelPendingDelete();
+                  e.currentTarget.focus();
                   return;
                 }
                 if (e.target !== e.currentTarget) return;
@@ -550,20 +557,27 @@ export function Chat({
               {editingId === c.id ? (
                 <input
                   type="text"
+                  aria-label="Conversation title"
                   value={editTitle}
                   onChange={(e) => setEditTitle(e.target.value)}
-                  onBlur={() => void saveRename(c.id)}
+                  onBlur={() => {
+                    if (!discardRename.current) void saveRename(c.id);
+                  }}
                   onKeyDown={(e) => {
                     e.stopPropagation();
+                    if (e.nativeEvent.isComposing) return;
                     if (e.key === "Enter") {
                       e.preventDefault();
-                      void saveRename(c.id);
+                      // Moving focus commits through onBlur exactly once.
+                      e.currentTarget.parentElement?.focus();
                     } else if (e.key === "Escape") {
                       e.preventDefault();
+                      discardRename.current = true;
                       cancelRename();
+                      e.currentTarget.parentElement?.focus();
                     }
                   }}
-                  className="flex-1 rounded border border-accent-primary/60 bg-brand-card px-1 py-0.5 text-sm text-zinc-100 outline-none focus-visible:ring-1 focus-visible:ring-accent-primary/50"
+                  className="min-w-0 flex-1 rounded border border-accent-primary/60 bg-brand-card px-1 py-0.5 text-sm text-zinc-100 outline-none focus-visible:ring-1 focus-visible:ring-accent-primary/50"
                   autoFocus
                   onFocus={(e) => e.target.select()}
                   onClick={(e) => e.stopPropagation()}
@@ -589,7 +603,11 @@ export function Chat({
                     </button>
                     <button
                       type="button"
-                      onClick={cancelPendingDelete}
+                      autoFocus
+                      onClick={(e) => {
+                        cancelPendingDelete();
+                        e.currentTarget.closest<HTMLElement>("[tabindex]")?.focus();
+                      }}
                       className="rounded px-1.5 py-0.5 text-[10px] text-brand-textMuted hover:text-zinc-100"
                     >
                       Cancel
@@ -645,19 +663,19 @@ export function Chat({
 
       {/* Thread */}
       <section className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between gap-3 border-b border-brand-border px-5 py-3">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-brand-border px-5 py-3">
+          <div className="flex min-w-0 flex-1 basis-28 items-center gap-3">
             <h1 className="truncate text-sm font-medium">
               {activeConvo?.title ?? "Chat"}
             </h1>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <select
               value={dropdownModelId ?? ""}
               onChange={(e) => e.target.value && void selectModel(e.target.value)}
               disabled={runtime.state === "starting" || generating || startingModel}
               aria-label="Model"
-              className="max-w-56 rounded-lg border border-brand-border bg-brand-card px-3 py-1.5 text-xs text-zinc-100 outline-none focus:border-accent-primary/50 focus-visible:ring-1 focus-visible:ring-accent-primary/50"
+              className="min-w-0 max-w-40 rounded-lg border border-brand-border bg-brand-card px-3 py-1.5 text-xs text-zinc-100 outline-none focus:border-accent-primary/50 focus-visible:ring-1 focus-visible:ring-accent-primary/50 xl:max-w-56"
             >
               <option value="" disabled>
                 {readyModels.length ? "Choose a model" : "No models added"}
@@ -767,7 +785,7 @@ export function Chat({
                 startingModel ||
                 conversationModel?.status !== "ok"
               }
-              className="shrink-0 rounded-lg bg-accent-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-primary/90 disabled:opacity-40"
+              className="max-w-full truncate rounded-lg bg-accent-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-primary/90 disabled:opacity-40"
             >
               Load {conversationModel?.name ?? "model"}
             </button>
@@ -811,13 +829,15 @@ export function Chat({
 
         <div
           ref={scrollRef}
+          role="region"
+          aria-label="Conversation messages"
           onScroll={() => {
             const el = scrollRef.current;
-            if (!el) return;
+            if (!visible || !el) return;
             stickToBottomRef.current =
               el.scrollHeight - el.scrollTop - el.clientHeight < 64;
           }}
-          className="flex-1 overflow-y-auto px-5 py-4"
+          className="min-h-0 flex-1 overflow-y-auto px-5 py-4 [overflow-wrap:anywhere]"
         >
           {/* Empty states are first-class (docs/design-principles.md) */}
           {reading || readFailed ? (
@@ -920,7 +940,7 @@ export function Chat({
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   void send();
                 }
@@ -945,7 +965,7 @@ export function Chat({
                             : "Choose a model to start"
               }
               disabled={!canSend || generating}
-              className="flex-1 resize-none rounded-xl border border-brand-border bg-brand-card px-4 py-3 text-sm outline-none placeholder:text-zinc-600 focus:border-accent-primary/50 focus-visible:ring-1 focus-visible:ring-accent-primary/50 disabled:opacity-60"
+              className="min-w-0 flex-1 resize-none rounded-xl border border-brand-border bg-brand-card px-4 py-3 text-sm outline-none placeholder:text-zinc-600 focus:border-accent-primary/50 focus-visible:ring-1 focus-visible:ring-accent-primary/50 disabled:opacity-60"
             />
             {generating ? (
               <button
