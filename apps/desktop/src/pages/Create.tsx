@@ -44,6 +44,7 @@ import {
 } from "../lib/ipc";
 import { acquire, release } from "../lib/singleFlight";
 import { ErrorBanner } from "../components/ErrorBanner";
+import { ModelNameInput } from "../components/ModelNameInput";
 
 /** Sampler allowlist mirrored from the Rust supervisor (pinned build). */
 export const SAMPLER_OPTIONS = [
@@ -294,7 +295,7 @@ export function Create() {
   const saveRename = async (id: string) => {
     const trimmed = editName.trim();
     setEditingId(null);
-    if (!trimmed) return;
+    if (!trimmed || models.find((model) => model.id === id)?.name === trimmed) return;
     try {
       await ipc.renameImageModel(id, trimmed);
       await reloadModels();
@@ -462,15 +463,25 @@ export function Create() {
             {models.map((m) => (
               <li
                 key={m.id}
+                tabIndex={-1}
+                onKeyDown={(e) => {
+                  if (e.key === "F2" && editingId !== m.id) {
+                    e.preventDefault();
+                    setEditingId(m.id);
+                    setEditName(m.name);
+                  }
+                }}
                 className={`flex items-center gap-4 rounded-xl border px-4 py-3 ${
                   m.id === selectedModelId
                     ? "border-accent-primary/60 bg-accent-primary/10"
                     : "border-brand-border"
                 }`}
               >
-                <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
+                <div className="flex min-w-0 flex-1 items-start gap-3">
                   <input
                     type="radio"
+                    id={`image-model-${m.id}`}
+                    aria-label={m.name}
                     name="create-image-model"
                     className="mt-1"
                     checked={m.id === selectedModelId}
@@ -478,29 +489,22 @@ export function Create() {
                   />
                   <span className="min-w-0">
                     {editingId === m.id ? (
-                      <input
-                        autoFocus
+                      <ModelNameInput
+                        label="Image model display name"
                         value={editName}
-                        onChange={(e) => setEditName(e.target.value)}
-                        onBlur={() => void saveRename(m.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void saveRename(m.id);
-                          } else if (e.key === "Escape") {
-                            setEditingId(null);
-                          }
-                        }}
-                        className="w-full rounded border border-brand-border bg-brand-deep px-2 py-1 text-sm outline-none focus:border-accent-primary"
-                        aria-label="Image model display name"
+                        onChange={setEditName}
+                        onSave={() => saveRename(m.id)}
+                        onCancel={() => setEditingId(null)}
                       />
                     ) : (
-                      <span className="block truncate font-medium">{m.name}</span>
+                      <label className="block cursor-pointer truncate font-medium" htmlFor={`image-model-${m.id}`}>
+                        {m.name}
+                      </label>
                     )}
-                    <span className="block truncate text-xs text-zinc-600" title={m.path}>
+                    <label htmlFor={`image-model-${m.id}`} className="block cursor-pointer truncate text-xs text-zinc-600" title={m.path}>
                       {m.path}
-                    </span>
-                    <span className="mt-0.5 block text-xs text-brand-textMuted">
+                    </label>
+                    <label htmlFor={`image-model-${m.id}`} className="mt-0.5 block cursor-pointer text-xs text-brand-textMuted">
                       {imageArchitectureLabel(m.architecture)} ·{" "}
                       {formatBytes(m.file_size_bytes)}
                       {m.status !== "ok" && (
@@ -513,9 +517,9 @@ export function Create() {
                               : "Not supported yet"}
                         </span>
                       )}
-                    </span>
+                    </label>
                   </span>
-                </label>
+                </div>
                 {editingId !== m.id && (
                   <button
                     onClick={() => {
