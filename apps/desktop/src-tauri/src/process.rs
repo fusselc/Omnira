@@ -20,6 +20,30 @@ mod win {
     };
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 
+    pub(super) fn working_set(handle: HANDLE) -> Option<u64> {
+        use windows::Win32::System::ProcessStatus::{
+            GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+
+        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: size,
+            ..Default::default()
+        };
+        // SAFETY: the caller borrows a live handle for this synchronous query.
+        // The writable buffer matches the size passed to Windows.
+        unsafe { GetProcessMemoryInfo(handle, &mut counters, size) }.ok()?;
+        Some(counters.WorkingSetSize as u64)
+    }
+
+    #[test]
+    fn samples_resident_bytes_without_taking_ownership() {
+        // SAFETY: the current-process pseudo-handle needs no cleanup.
+        let handle = unsafe { windows::Win32::System::Threading::GetCurrentProcess() };
+        assert!(working_set(handle).is_some_and(|bytes| bytes > 0));
+        assert!(working_set(handle).is_some());
+    }
+
     /// A Job Object handle that kills all member processes when dropped
     /// (or when this process dies).
     pub struct Job(HANDLE);
@@ -63,6 +87,20 @@ mod win {
 
 #[cfg(windows)]
 static JOB: OnceLock<win::Job> = OnceLock::new();
+
+/// Snapshot only the process we supervise. Never reopen a recycled PID or
+/// substitute the desktop process when the engine handle isn't available.
+pub(crate) fn working_set_bytes(child: &tokio::process::Child) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        win::working_set(windows::Win32::Foundation::HANDLE(child.raw_handle()?))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        None
+    }
+}
 
 /// Assign a spawned child process to the app-wide kill-on-close Job Object.
 /// Must be called immediately after spawn, before any await point that could

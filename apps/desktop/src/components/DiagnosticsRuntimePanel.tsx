@@ -34,6 +34,7 @@ export function DiagnosticsRuntimePanel({
   }, [runtime.state, runtime.variant]);
 
   const state = runtimeStateSummary(runtime.state);
+  const ram = runtime.state === "ready" ? runtime.working_set_bytes : undefined;
   const badge = variantBadge(runtime.variant, runtime.accelerator_label);
   const fallback = runtime.fallback_reason
     ? fallbackExplanation(runtime.fallback_reason)
@@ -130,6 +131,18 @@ export function DiagnosticsRuntimePanel({
           label="Loaded model"
           value={loaded ? loaded.name : runtime.model_id ? "Unknown model" : "None"}
         />
+        <div className="sm:col-span-2">
+          <DetailRow
+            label="Chat engine RAM (working set)"
+            value={ram != null && Number.isSafeInteger(ram) && ram >= 0
+              ? `${(ram / 1048576).toLocaleString(undefined, { maximumFractionDigits: 1 })} MiB`
+              : "Not available"}
+          />
+          <p className="mt-1 text-xs text-brand-textMuted">
+            System memory in use by the chat process at the last refresh, including shared pages.
+            This is not GPU memory or the size of the model file.
+          </p>
+        </div>
       </dl>
 
       {loaded && (

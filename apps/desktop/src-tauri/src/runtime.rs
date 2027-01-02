@@ -556,6 +556,10 @@ impl RuntimeManager {
                 .or_else(|| inner.pending_model_id.clone()),
             port: rt.map(|r| r.port),
             context_size: rt.map(|r| r.context_size),
+            working_set_bytes: rt
+                .filter(|_| inner.state == RuntimeState::Ready)
+                .and_then(|r| r.child.as_ref())
+                .and_then(process::working_set_bytes),
             last_error: inner.last_error.clone(),
         }
     }
@@ -1498,6 +1502,65 @@ mod tests {
                 cuda_available: false,
             }
         }
+    }
+
+    #[test]
+    fn unavailable_memory_never_looks_like_zero_or_breaks_a_ready_model() {
+        let manager = RuntimeManager::default();
+        assert!(manager.status().working_set_bytes.is_none());
+        let token = manager.begin_start("model");
+        assert!(manager.status().working_set_bytes.is_none());
+        assert!(manager
+            .finish_start_ready(&token, ManagedRuntime::inert("model"))
+            .is_ok());
+        let status = manager.status();
+        assert_eq!(status.state, RuntimeState::Ready);
+        let value = serde_json::to_value(&status).unwrap();
+        assert!(value.get("working_set_bytes").is_none());
+        let restored: RuntimeStatus = serde_json::from_value(value).unwrap();
+        assert!(restored.working_set_bytes.is_none());
+        manager.take_runtime();
+        assert!(manager.status().working_set_bytes.is_none());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn memory_sample_belongs_to_the_live_child_and_clears_on_unload() {
+        // Run this test binary as a short-lived stand-in, blocked on our pipe.
+        // No runtime, network, model or user data is required.
+        const CHILD: &str = "OMNIRA_TEST_WORKING_SET_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let _ = std::io::stdin().read_line(&mut String::new());
+            return;
+        }
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "runtime::tests::memory_sample_belongs_to_the_live_child_and_clears_on_unload",
+            ])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut runtime = ManagedRuntime::inert("sample");
+        runtime.child = Some(child);
+        let manager = RuntimeManager::default();
+        let token = manager.begin_start("sample");
+        assert!(manager.finish_start_ready(&token, runtime).is_ok());
+        let status = manager.status();
+        assert!(status.working_set_bytes.is_some_and(|n| n > 0));
+        assert!(serde_json::to_value(status).unwrap()["working_set_bytes"].is_u64());
+        let mut detached = manager.take_runtime().unwrap();
+        assert!(manager.status().working_set_bytes.is_none());
+        let child = detached.child.as_mut().unwrap();
+        drop(child.stdin.take());
+        let exit = tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(exit.success());
     }
 
     #[tokio::test]
