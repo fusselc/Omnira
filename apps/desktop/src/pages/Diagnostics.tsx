@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, Download } from "lucide-react";
 import {
   ipc,
@@ -21,14 +21,23 @@ export function Diagnostics() {
   const [error, setError] = useState<AppError | null>(null);
   const [includePaths, setIncludePaths] = useState(false);
   const [exportedTo, setExportedTo] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [refreshError, setRefreshError] = useState<AppError | null>(null);
+  const requestId = useRef(0);
 
   const refresh = useCallback(async () => {
-    const snapshot = await ipc.diagnosticsSnapshot();
-    setSnap(snapshot);
-    if (snapshot.runtime.model_id) {
-      setModels(await ipc.listModels());
-    } else {
-      setModels([]);
+    const request = ++requestId.current;
+    try {
+      const snapshot = await ipc.diagnosticsSnapshot();
+      if (request !== requestId.current) return;
+      const entries = snapshot.runtime.model_id ? await ipc.listModels() : [];
+      if (request !== requestId.current) return;
+      // Commit the engine and its model details together, never from mixed polls.
+      setModels(entries);
+      setSnap(snapshot);
+      setRefreshError(null);
+    } catch (e) {
+      if (request === requestId.current) setRefreshError(toAppError(e));
     }
   }, []);
 
@@ -39,12 +48,18 @@ export function Diagnostics() {
   }, [refresh]);
 
   const exportReport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    // Opt-in covers this export only, even if writing the report fails.
+    setIncludePaths(false);
     setError(null);
     setExportedTo(null);
     try {
       setExportedTo(await ipc.diagnosticsExport(includePaths));
     } catch (e) {
       setError(toAppError(e));
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -62,7 +77,24 @@ export function Diagnostics() {
     return errors;
   }, [snap]);
 
-  if (!snap) return null;
+  if (!snap) {
+    return (
+      <div className="mx-auto max-w-4xl space-y-4 px-8 py-6">
+        <h1 className="text-xl font-semibold">Advanced Diagnostics</h1>
+        {refreshError ? (
+          <div role="alert">
+            <ErrorBanner error={refreshError} />
+            <button className="mt-3 rounded-lg border border-brand-border px-3 py-2 text-sm"
+              onClick={() => void refresh()}>
+              Retry
+            </button>
+          </div>
+        ) : (
+          <p role="status" className="text-sm text-brand-textMuted">Reading local diagnostics...</p>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto flex h-full max-w-4xl flex-col gap-4 overflow-y-auto px-8 py-6">
@@ -82,6 +114,12 @@ export function Diagnostics() {
         </button>
       </header>
 
+      {refreshError && (
+        <div role="alert">
+          <p className="mb-2 text-sm">Showing the last successful snapshot. Refresh to try again.</p>
+          <ErrorBanner error={refreshError} />
+        </div>
+      )}
       {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
 
       <DiagnosticsRuntimePanel runtime={snap.runtime} models={models} onError={setError} />
@@ -111,7 +149,7 @@ export function Diagnostics() {
                 <span className="font-mono text-accent-danger">{e.code}</span>{" "}
                 <span className="text-brand-textMuted">{e.message}</span>
                 {e.detail && (
-                  <p className="mt-0.5 font-mono text-[11px] text-zinc-600">{e.detail}</p>
+                  <p className="mt-0.5 break-all font-mono text-[11px] text-brand-textMuted">{e.detail}</p>
                 )}
               </li>
             ))}
@@ -119,20 +157,20 @@ export function Diagnostics() {
         </section>
       )}
 
-      <section className="flex min-h-0 flex-1 flex-col rounded-xl border border-brand-border bg-brand-card p-4">
+      <section className="flex min-h-56 shrink-0 grow flex-col rounded-xl border border-brand-border bg-brand-card p-4">
         <h2 className="mb-2 text-sm font-semibold">Recent local logs</h2>
         <p className="mb-2 text-xs text-zinc-600">
           Logs never contain your prompts or responses.
         </p>
-        <pre className="min-h-32 flex-1 select-text overflow-auto rounded-lg bg-brand-deep p-3 font-mono text-[11px] leading-relaxed text-zinc-400">
+        <pre tabIndex={0} aria-label="Recent local logs" className="min-h-32 max-h-80 flex-1 select-text overflow-auto rounded-lg bg-brand-deep p-3 font-mono text-[11px] leading-relaxed text-zinc-400">
           {snap.recent_log_lines.length
             ? snap.recent_log_lines.join("\n")
             : "No log entries yet."}
         </pre>
       </section>
 
-      <section className="flex items-center justify-between rounded-xl border border-brand-border bg-brand-card p-4">
-        <div>
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-border bg-brand-card p-4">
+        <div className="min-w-0 flex-1 basis-80">
           <h2 className="text-sm font-semibold">Export diagnostics</h2>
           <p className="mt-0.5 text-xs text-brand-textMuted">
             Saves a report you can attach to a bug report. Redacted by default.
@@ -141,23 +179,25 @@ export function Diagnostics() {
             <input
               type="checkbox"
               checked={includePaths}
+              disabled={exporting}
               onChange={(e) => setIncludePaths(e.target.checked)}
               className="accent-accent-primary"
             />
             Include full file paths (opt-in)
           </label>
           {exportedTo && (
-            <p className="mt-2 font-mono text-[11px] text-accent-success">
+            <p role="status" className="mt-2 select-text break-all font-mono text-[11px] text-accent-success">
               Saved: {exportedTo}
             </p>
           )}
         </div>
         <button
           onClick={() => void exportReport()}
+          disabled={exporting}
           className="flex items-center gap-2 rounded-lg bg-accent-primary px-4 py-2 text-sm font-medium text-white hover:bg-accent-primary/90"
         >
           <Download size={15} />
-          Export
+          {exporting ? "Saving..." : "Export"}
         </button>
       </section>
     </div>
