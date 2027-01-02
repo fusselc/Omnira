@@ -154,6 +154,8 @@ export interface RuntimeStatus {
   model_id: string | null;
   port: number | null;
   context_size: number | null;
+  /** Windows working set for the chat process, when measurable. */
+  working_set_bytes?: number;
   last_error: AppError | null;
 }
 

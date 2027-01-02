@@ -127,6 +127,12 @@ requested model may change a conversation's model binding.
   cleanup), Windows kills the job's processes.
 - Normal shutdown also terminates the child explicitly and waits briefly for
   clean exit.
+- On Windows, ready runtime snapshots sample `WorkingSetSize` via the managed
+  child's borrowed process handle. No PID lookup, new monitor, process scan or
+  memory contents are involved. `working_set_bytes` is omitted on failure,
+  on other platforms and when no child is ready. Advanced Diagnostics and its
+  local export can show this point-in-time value. It includes shared resident
+  pages, not just model weights; it is neither VRAM nor GPU utilization.
 - `llama-server` is spawned with the Win32 `CREATE_NO_WINDOW` creation flag
   and null stdin/stdout. It is a console-subsystem executable; without the flag
   Windows attaches a fresh console (Windows Terminal on Windows 11) to every

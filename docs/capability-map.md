@@ -84,7 +84,7 @@ now. When those features are designed:
 |---|---|---|---|---|
 | Local GGUF chat (stream, stop, persist) | Shipped | MVP Phases 0–5 / alpha; Phase 6 CUDA routing | `ChatProvider` / llama-server CUDA/Vulkan/CPU | Current product core; CUDA runtime is optional |
 | Model registry (in-place GGUF; rename; remove without deleting file) | Shipped | MVP | Registry in Rust / SQLite | No model downloads. Chat refreshes after registry edits; only a confirmed ready load changes the conversation binding. See [architecture](architecture.md#3-chat-data-path) |
-| Local persistence, settings, diagnostics | Shipped | MVP | Rust core | Prompt-free logs; redacted export |
+| Local persistence, settings, diagnostics | Shipped | MVP | Rust core | Prompt-free logs; redacted export; [chat engine RAM snapshot](architecture.md#4-process-lifetime) on Windows |
 | Packaged Windows alpha (NSIS, offline-capable) | Shipped | Phase 5 / `v0.1.0-alpha` | Bundled Vulkan+CPU runtimes | WebView2 prerequisite; unsigned internal alpha |
 | CUDA acceleration for existing ChatProvider | Shipped | Phase 6 | Same `ChatProvider`; CUDA llama-server variant | Same Chat UI; Diagnostics names the selected runtime variant; not TensorRT diffusion |
 | Image generation (Create) | In progress (Create hidden) | Phase 7, parallel with Phase 6 | `ImageProvider` / `SdCliImageProvider`; managed stable-diffusion.cpp worker ([ADR 0002](adr/0002-image-provider-worker.md)) | Contract: [image-provider.md](image-provider.md). Backend and a hidden dev-only Create route have landed. Not a current release feature. No visible Create screen until the roadmap's Phase 7 done criteria pass |

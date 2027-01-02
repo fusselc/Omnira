@@ -221,6 +221,9 @@ pub struct RuntimeStatus {
     pub model_id: Option<String>,
     pub port: Option<u16>,
     pub context_size: Option<u64>,
+    /// Current resident RAM of the chat child, not GPU or model-only memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_set_bytes: Option<u64>,
     pub last_error: Option<crate::errors::AppError>,
 }
 
