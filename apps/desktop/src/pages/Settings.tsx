@@ -8,6 +8,7 @@ import {
 } from "../lib/ipc";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { resolveTheme } from "../lib/theme";
+import { clearConversationHistory } from "../lib/conversationHistory";
 
 export function Settings({
   settings,
@@ -21,6 +22,13 @@ export function Settings({
   const [error, setError] = useState<AppError | null>(null);
   const [cleared, setCleared] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+
+  useEffect(() => {
+    if (!cleared) return;
+    const timer = setTimeout(() => setCleared(false), 3000);
+    return () => clearTimeout(timer);
+  }, [cleared]);
 
   useEffect(() => {
     void ipc.diagnosticsSnapshot().then(setSnapshot);
@@ -47,13 +55,16 @@ export function Settings({
       setConfirmClear(true);
       return;
     }
+    setClearing(true);
+    setConfirmClear(false);
+    setError(null);
     try {
-      await ipc.clearConversations();
+      await clearConversationHistory();
       setCleared(true);
-      setConfirmClear(false);
-      setTimeout(() => setCleared(false), 3000);
     } catch (e) {
       setError(toAppError(e));
+    } finally {
+      setClearing(false);
     }
   };
 
@@ -126,13 +137,17 @@ export function Settings({
           </p>
           <button
             onClick={() => void clearAll()}
+            disabled={clearing || cleared}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setConfirmClear(false);
+            }}
             className={`rounded-lg px-4 py-2 text-sm font-medium ${
               confirmClear
                 ? "bg-accent-danger text-white hover:bg-accent-danger/90"
                 : "border border-accent-danger/40 text-accent-danger hover:bg-accent-danger/10"
             }`}
           >
-            {cleared
+            {clearing ? "Clearing..." : cleared
               ? "Cleared"
               : confirmClear
                 ? "Click again to confirm"

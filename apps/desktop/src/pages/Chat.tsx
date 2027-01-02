@@ -11,6 +11,7 @@ import {
 } from "../lib/ipc";
 import { startStream, truncateToBudget, type StreamHandle } from "../lib/chat";
 import { sendBlocker } from "../lib/chatGuards";
+import { onConversationsCleared } from "../lib/conversationHistory";
 import { acquire, release } from "../lib/singleFlight";
 import { Markdown } from "../lib/markdown";
 import { StatusPill } from "../components/StatusPill";
@@ -50,6 +51,13 @@ export function Chat({
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const restoredRef = useRef(false);
+  const listRead = useRef(0);
+  const messageRead = useRef(0);
+  const historyRevision = useRef(0);
+  const sendRef = useRef<{ id: string | null } | null>(null);
+  const [reading, setReading] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const activeIdRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   const startLockRef = useRef(false);
@@ -90,6 +98,7 @@ export function Chat({
     runtime.model_id != null &&
     runtimeModel?.status !== "ok";
   const canSend =
+    !reading && !readFailed && !preparing &&
     sendBlocker({ runtime, models, conversationModelId, generating }) === null;
   /** Prefer the core's last_error while the engine is in error; otherwise the local stream/IPC error. */
   const engineError =
@@ -98,25 +107,82 @@ export function Chat({
     runtime.state === "error" && messages.length === 0 && !viewingStream;
 
   const loadConversations = useCallback(async () => {
+    const read = ++listRead.current;
     const list = await ipc.listConversations();
-    setConversations(list);
+    if (read === listRead.current) setConversations(list);
     return list;
   }, []);
+
+  const selectThread = useCallback((id: string | null, fresh = false) => {
+    restoredRef.current = true;
+    const read = ++messageRead.current;
+    activeIdRef.current = id;
+    setActiveId(id);
+    setMessages([]);
+    setReadFailed(false);
+    setError(null);
+    setReading(!!id && !fresh);
+    if (!id || fresh) return;
+    void ipc.listMessages(id).then(
+      (rows) => {
+        if (read !== messageRead.current) return;
+        setMessages(rows);
+        setReading(false);
+      },
+      (e) => {
+        if (read !== messageRead.current) return;
+        setError(toAppError(e));
+        setReading(false);
+        setReadFailed(true);
+        // Keep sending blocked until the history can actually be read.
+      },
+    );
+  }, []);
+
+  const discard = useCallback((id: string | null) => {
+    ++historyRevision.current;
+    ++listRead.current;
+    setConversations((rows) => id ? rows.filter((c) => c.id !== id) : []);
+    if (!id || sendRef.current?.id === id) {
+      // Invalidate before cancel: the transport may finish synchronously.
+      sendRef.current = null;
+      streamRef.current?.cancel();
+      streamRef.current = null;
+      streamBufferRef.current = "";
+      setPreparing(false);
+      setGeneratingId(null);
+      setStreamingText(null);
+    }
+    if (id && id !== activeIdRef.current) return;
+    selectThread(null);
+    setDraft("");
+    setEditTitle("");
+    setEditingId(null);
+    setPendingDelete(null);
+    setTruncatedForId(null);
+    setError(null);
+    if (!id) setLengthLimitedIds([]);
+  }, [selectThread]);
+
+  useEffect(() => onConversationsCleared(() => discard(null)), [discard]);
 
   const loadModels = useCallback(async () => {
     setModels(await ipc.listModels());
   }, []);
 
   useEffect(() => {
+    let live = true;
     void (async () => {
-      const [list] = await Promise.all([loadConversations(), loadModels()]);
-      if (restoredRef.current) return;
+      const [list, settings] = await Promise.all([
+        loadConversations(), ipc.getSettings().catch(() => null),
+      ]);
+      if (!live || restoredRef.current) return;
       restoredRef.current = true;
-      const settings = await ipc.getSettings().catch(() => null);
       const lastId = settings?.last_conversation_id;
-      if (lastId && list.some((c) => c.id === lastId)) setActiveId(lastId);
-    })();
-  }, [loadConversations, loadModels]);
+      if (lastId && list.some((c) => c.id === lastId)) selectThread(lastId);
+    })().catch((e) => { if (live) setError(toAppError(e)); });
+    return () => { live = false; };
+  }, [loadConversations, selectThread]);
 
   // Chat is never unmounted, so registry changes made on Models (remove,
   // rename, add) and engine changes must be picked up when the user comes
@@ -124,11 +190,10 @@ export function Chat({
   useEffect(() => {
     if (!visible) return;
     void loadModels();
-    void loadConversations();
+    void loadConversations().catch((e) => setError(toAppError(e)));
   }, [visible, runtime.model_id, runtime.state, loadModels, loadConversations]);
 
   useEffect(() => {
-    activeIdRef.current = activeId;
     setTruncatedForId((prev) => (prev === activeId ? prev : null));
     setPendingDelete((prev) => (prev && prev.id !== activeId ? null : prev));
   }, [activeId]);
@@ -151,14 +216,6 @@ export function Chat({
   }, [activeId]);
 
   useEffect(() => {
-    if (!activeId) {
-      setMessages([]);
-      return;
-    }
-    void ipc.listMessages(activeId).then(setMessages);
-  }, [activeId]);
-
-  useEffect(() => {
     stickToBottomRef.current = true;
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -171,6 +228,7 @@ export function Chat({
   }, [messages, streamingText]);
 
   useEffect(() => {
+    if (!visible) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (editingId !== null) {
@@ -191,7 +249,7 @@ export function Chat({
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [editingId, pendingDelete, generatingId]);
+  }, [visible, editingId, pendingDelete, generatingId]);
 
   useEffect(() => {
     setDismissedFallback(false);
@@ -224,9 +282,15 @@ export function Chat({
   const newConversation = async () => {
     // Defensive check: prevent programmatically creating empty conversations if not ready
     if (runtime.state !== "ready") return;
-    const convo = await ipc.createConversation("New conversation", runtime.model_id);
-    await loadConversations();
-    setActiveId(convo.id);
+    const revision = historyRevision.current;
+    try {
+      const convo = await ipc.createConversation("New conversation", runtime.model_id);
+      if (revision !== historyRevision.current) return;
+      selectThread(convo.id, true);
+      await loadConversations();
+    } catch (e) {
+      setError(toAppError(e));
+    }
   };
 
   const cancelPendingDelete = () => {
@@ -237,8 +301,7 @@ export function Chat({
     setPendingDelete(null);
     try {
       await ipc.deleteConversation(id);
-      if (activeIdRef.current === id) setActiveId(null);
-      await loadConversations();
+      discard(id);
     } catch (e) {
       setError(toAppError(e));
     }
@@ -295,7 +358,11 @@ export function Chat({
 
   const send = async () => {
     const content = draft.trim();
-    if (!content || generating || !canSend) return;
+    if (!content || generating || !canSend || sendRef.current) return;
+    const sendToken = { id: activeId };
+    sendRef.current = sendToken;
+    const current = () => sendRef.current === sendToken;
+    setPreparing(true);
     setError(null);
     setDraft("");
 
@@ -306,8 +373,10 @@ export function Chat({
       if (!convoId) {
         const title = content.length > 48 ? `${content.slice(0, 48)}...` : content;
         const convo = await ipc.createConversation(title, runtime.model_id);
+        if (!current()) return;
         convoId = convo.id;
-        setActiveId(convoId);
+        sendToken.id = convoId;
+        if (!activeIdRef.current) selectThread(convoId, true);
         await loadConversations();
       } else if (messages.length === 0) {
         const title = content.length > 48 ? `${content.slice(0, 48)}...` : content;
@@ -315,26 +384,35 @@ export function Chat({
         await loadConversations();
       }
 
+      if (!current()) return;
       if (dropdownModelId && activeConvo?.model_id !== dropdownModelId) {
         await ipc.setConversationModel(convoId, dropdownModelId);
         await loadConversations();
       }
 
       // Persist the user message BEFORE streaming (stream-boundary contract).
+      if (!current()) return;
       const userMsg = await ipc.addMessage(convoId, "user", content, "complete");
+      if (!current()) return;
       persistedUser = true;
       const history = [...messages, userMsg];
-      setMessages(history);
+      if (activeIdRef.current === convoId) {
+        ++messageRead.current;
+        setReading(false);
+        setMessages(history);
+      }
 
       // The core is the authority on whether an engine is actually up: this
       // fails with BackendUnavailable when llama-server died or was unloaded,
       // so nothing is ever streamed to a model that is not loaded. It also
       // supplies the character budget used for truncation.
       const budget = (await ipc.chatEndpoint()).context_chars_budget;
+      if (!current()) return;
       const { messages: wire, truncated } = truncateToBudget(history, budget);
       setTruncatedForId(truncated ? convoId : null);
 
       streamBufferRef.current = "";
+      setPreparing(false);
       setGeneratingId(convoId);
       setStreamingText("");
 
@@ -343,9 +421,11 @@ export function Chat({
         status: "complete" | "interrupted",
         lengthLimited = false,
       ) => {
+        if (!current()) return;
         streamRef.current = null;
         const finishUi = () => {
-          if (!mountedRef.current) return;
+          if (!current() || !mountedRef.current) return;
+          sendRef.current = null;
           setStreamingText(null);
           setGeneratingId(null);
         };
@@ -355,25 +435,31 @@ export function Chat({
         }
         try {
           const saved = await ipc.addMessage(convoId, "assistant", text, status);
+          if (!current()) return;
           if (lengthLimited) {
             setLengthLimitedIds((prev) =>
               prev.includes(saved.id) ? prev : [...prev, saved.id],
             );
           }
           const listed = await ipc.listMessages(convoId);
-          if (mountedRef.current && activeIdRef.current === convoId) {
+          if (current() && mountedRef.current && activeIdRef.current === convoId) {
+            ++messageRead.current;
+            setReading(false);
             setMessages(listed);
           }
         } catch (e) {
-          if (mountedRef.current) setError(toAppError(e));
+          if (current() && mountedRef.current) setError(toAppError(e));
         } finally {
+          if (current() && mountedRef.current) {
+            void loadConversations().catch((e) => setError(toAppError(e)));
+          }
           finishUi();
-          if (mountedRef.current) await loadConversations();
         }
       };
 
       streamRef.current = startStream(wire, {
         onChunk: (delta) => {
+          if (!current()) return;
           streamBufferRef.current += delta;
           if (mountedRef.current) setStreamingText(streamBufferRef.current);
         },
@@ -385,6 +471,7 @@ export function Chat({
           );
         },
         onError: (err) => {
+          if (!current()) return;
           // Persist whatever partial content arrived, then surface the error.
           void persistAssistant(streamBufferRef.current, "interrupted");
           if (mountedRef.current && err.code !== "GenerationCancelled") {
@@ -393,6 +480,9 @@ export function Chat({
         },
       });
     } catch (e) {
+      if (!current()) return;
+      sendRef.current = null;
+      setPreparing(false);
       if (!persistedUser) setDraft(content);
       setError(toAppError(e));
       setStreamingText(null);
@@ -447,7 +537,7 @@ export function Chat({
                   startRename(c, e);
                 } else if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
-                  setActiveId(c.id);
+                  selectThread(c.id);
                 }
               }}
               className={`group flex items-center gap-2 rounded-lg px-3 py-2 text-sm cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-accent-primary/50 focus-visible:ring-offset-1 focus-visible:ring-offset-brand-deep ${
@@ -455,7 +545,7 @@ export function Chat({
                   ? "bg-brand-hover text-zinc-100 font-medium"
                   : "text-brand-textMuted hover:bg-brand-hover/60"
               }`}
-              onClick={() => setActiveId(c.id)}
+              onClick={() => selectThread(c.id)}
             >
               {editingId === c.id ? (
                 <input
@@ -730,7 +820,11 @@ export function Chat({
           className="flex-1 overflow-y-auto px-5 py-4"
         >
           {/* Empty states are first-class (docs/design-principles.md) */}
-          {runtime.state === "stopped" && messages.length === 0 && !viewingStream ? (
+          {reading || readFailed ? (
+            <p role="status" className="text-center text-sm text-brand-textMuted">
+              {readFailed ? "Select this conversation again to retry." : "Loading conversation..."}
+            </p>
+          ) : runtime.state === "stopped" && messages.length === 0 && !viewingStream ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
               <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-card text-accent-primary">
                 <Boxes size={26} />
