@@ -10,6 +10,11 @@ import { ErrorBanner } from "../components/ErrorBanner";
 import { resolveTheme } from "../lib/theme";
 import { clearConversationHistory } from "../lib/conversationHistory";
 
+// Writes can outlive the Settings screen. Serialize read/merge/write across
+// visits so a slower request cannot roll back a newer edit.
+let writes = Promise.resolve();
+let revision = 0;
+
 export function Settings({
   settings,
   onSettingsSaved,
@@ -19,6 +24,9 @@ export function Settings({
   onSettingsSaved: (settings: SettingsType) => void;
 }) {
   const [snapshot, setSnapshot] = useState<DiagnosticsSnapshot | null>(null);
+  const [pathDraft, setPathDraft] = useState<string | null>(null);
+  const [pathsFailed, setPathsFailed] = useState(false);
+  const [pathAttempt, setPathAttempt] = useState(0);
   const [error, setError] = useState<AppError | null>(null);
   const [cleared, setCleared] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -31,23 +39,38 @@ export function Settings({
   }, [cleared]);
 
   useEffect(() => {
-    void ipc.diagnosticsSnapshot().then(setSnapshot);
-  }, []);
+    let live = true;
+    setPathsFailed(false);
+    void ipc.diagnosticsSnapshot().then(
+      (result) => { if (live) setSnapshot(result); },
+      () => { if (live) setPathsFailed(true); },
+    );
+    return () => { live = false; };
+  }, [pathAttempt]);
 
-  const update = async (patch: Partial<SettingsType>) => {
-    const previous = settings;
+  const update = (patch: Partial<SettingsType>) => {
+    const request = ++revision;
+    setError(null);
     onSettingsSaved({ ...settings, ...patch });
-    try {
-      // Merge onto the stored copy so fields owned by other screens, such as the
-      // remembered conversation, survive edits made here.
-      const stored = await ipc.getSettings();
-      const next = { ...stored, ...patch };
-      await ipc.saveSettings(next);
-      onSettingsSaved(next);
-    } catch (e) {
-      onSettingsSaved(previous);
-      setError(toAppError(e));
-    }
+    writes = writes.then(async () => {
+      let previous = settings;
+      try {
+        previous = await ipc.getSettings();
+        const next = { ...previous, ...patch };
+        await ipc.saveSettings(next);
+        if (request === revision) onSettingsSaved(next);
+      } catch (e) {
+        if (request === revision) onSettingsSaved(previous);
+        setError(toAppError(e));
+      }
+    });
+  };
+
+  const commitPath = () => {
+    if (pathDraft === null) return;
+    const path = pathDraft.trim() || null;
+    setPathDraft(null);
+    if (path !== settings.runtime_path_override) update({ runtime_path_override: path });
   };
 
   const clearAll = async () => {
@@ -100,6 +123,14 @@ export function Settings({
       </Section>
 
       <Section title="Where your data lives">
+        {pathsFailed && (
+          <p role="alert" className="mb-2 text-sm">
+            Data locations are unavailable.{" "}
+            <button className="underline" onClick={() => setPathAttempt((n) => n + 1)}>
+              Retry
+            </button>
+          </p>
+        )}
         <dl className="space-y-2 text-sm">
           <PathRow label="All Omnira data" value={snapshot?.data_dir} />
           <PathRow label="Conversations database" value={snapshot?.db_path} />
@@ -116,14 +147,18 @@ export function Settings({
         <label className="block text-sm">
           <span className="text-brand-textMuted">
             Custom runtime path (optional). Leave empty to use the engine that
-            ships with Omnira.
+            ships with Omnira. Press Enter or leave this field to save.
           </span>
           <input
             type="text"
-            value={settings.runtime_path_override ?? ""}
-            onChange={(e) =>
-              void update({ runtime_path_override: e.target.value.trim() || null })
-            }
+            value={pathDraft ?? settings.runtime_path_override ?? ""}
+            onChange={(e) => setPathDraft(e.target.value)}
+            onBlur={commitPath}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Escape") setPathDraft(null);
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
             placeholder="C:\path\to\llama-server.exe"
             className="mt-2 w-full rounded-lg border border-brand-border bg-brand-card px-3 py-2 text-sm outline-none placeholder:text-zinc-700 focus:border-accent-primary/50"
           />
