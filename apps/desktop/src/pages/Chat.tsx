@@ -6,7 +6,6 @@ import {
   type AppError,
   type Conversation,
   type Message,
-  type ModelEntry,
   type RuntimeStatus,
 } from "../lib/ipc";
 import { startStream, truncateToBudget, type StreamHandle } from "../lib/chat";
@@ -17,6 +16,7 @@ import { StatusPill } from "../components/StatusPill";
 import { UnloadRuntimeButton } from "../components/UnloadRuntimeButton";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { formatWhen } from "../lib/format";
+import { onModelStop, useModelRegistry } from "../lib/modelSession";
 
 export function Chat({
   visible = true,
@@ -33,7 +33,7 @@ export function Chat({
   onGoToDiagnostics: () => void;
 }) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [models, setModels] = useState<ModelEntry[]>([]);
+  const { models: entries, reload, pending, failure } = useModelRegistry();
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
@@ -60,6 +60,9 @@ export function Chat({
   const [editTitle, setEditTitle] = useState("");
   const [dismissedFallback, setDismissedFallback] = useState(false);
   const [startingModel, setStartingModel] = useState(false);
+  const registryReady = !pending && !failure && !startingModel;
+  const models = registryReady ? entries : [];
+  useEffect(() => onModelStop(() => streamRef.current?.cancel()), []);
 
   const generating = generatingId !== null;
   const viewingStream = generating && activeId === generatingId;
@@ -72,7 +75,7 @@ export function Chat({
   const runtimeModel = models.find((m) => m.id === runtime.model_id);
   /** Registry entry removed; conversation still references the old id. */
   const conversationModelUnregistered =
-    conversationModelId != null && conversationModel === undefined;
+    registryReady && conversationModelId != null && conversationModel === undefined;
   /** Registry entry exists but the on-disk .gguf is gone. */
   const conversationModelFileMissing = conversationModel?.status === "missing";
   const conversationModelInvalid = conversationModel?.status === "invalid";
@@ -86,6 +89,7 @@ export function Chat({
    * while loaded) or whose file is gone. Nothing may be sent to it.
    */
   const loadedModelUnavailable =
+    registryReady &&
     runtime.state === "ready" &&
     runtime.model_id != null &&
     runtimeModel?.status !== "ok";
@@ -104,8 +108,8 @@ export function Chat({
   }, []);
 
   const loadModels = useCallback(async () => {
-    setModels(await ipc.listModels());
-  }, []);
+    await reload();
+  }, [reload]);
 
   useEffect(() => {
     void (async () => {
@@ -202,8 +206,8 @@ export function Chat({
     setError(null);
     setStartingModel(true);
     try {
-      await ipc.startRuntime(modelId);
-      if (activeId) {
+      const status = await ipc.startRuntime(modelId);
+      if (activeId && status.state === "ready" && status.model_id === modelId) {
         await ipc.setConversationModel(activeId, modelId);
         await loadConversations();
       }
@@ -418,7 +422,7 @@ export function Chat({
           <h2 className="text-sm font-medium text-brand-textMuted">Conversations</h2>
           <button
             onClick={() => void newConversation()}
-            disabled={runtime.state !== "ready"}
+            disabled={runtime.state !== "ready" || !registryReady || loadedModelUnavailable || startingModel}
             className="rounded-lg p-1.5 text-brand-textMuted hover:bg-brand-hover hover:text-zinc-100 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-brand-textMuted transition-all"
             title={runtime.state === "ready" ? "New conversation" : "Please select and start a model first"}
             aria-label={runtime.state === "ready" ? "New conversation" : "New conversation disabled (select and start a model first)"}
@@ -565,12 +569,13 @@ export function Chat({
             <select
               value={dropdownModelId ?? ""}
               onChange={(e) => e.target.value && void selectModel(e.target.value)}
-              disabled={runtime.state === "starting" || generating || startingModel}
+              disabled={!registryReady || runtime.state === "starting" || generating || startingModel}
               aria-label="Model"
               className="max-w-56 rounded-lg border border-brand-border bg-brand-card px-3 py-1.5 text-xs text-zinc-100 outline-none focus:border-accent-primary/50 focus-visible:ring-1 focus-visible:ring-accent-primary/50"
             >
               <option value="" disabled>
-                {readyModels.length ? "Choose a model" : "No models added"}
+                {startingModel ? "Starting model..." : pending ? "Checking models..." : failure ? "Models unavailable" :
+                  readyModels.length ? "Choose a model" : models.length ? "No usable models" : "No models added"}
               </option>
               {conversationModelUnregistered && conversationModelId && (
                 <option value={conversationModelId} disabled>
@@ -601,6 +606,14 @@ export function Chat({
           </div>
         </header>
 
+        {failure && (
+          <div className="px-5 pt-3">
+            <ErrorBanner error={failure} />
+            <button className="mt-2 text-sm underline" onClick={() => void loadModels()}>
+              Retry loading models
+            </button>
+          </div>
+        )}
         {loadedModelUnavailable && !conversationModelUnregistered && (
           <div className="mx-5 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent-danger/30 bg-accent-danger/10 px-4 py-3 text-sm">
             <p className="text-brand-textMuted">

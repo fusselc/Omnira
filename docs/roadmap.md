@@ -92,6 +92,9 @@ now. When Phase 10 (or related) work is designed:
 - Model registry with missing-file and invalid-file detection.
 - Settings, log viewer, redacted diagnostics export, deletion flows
   (delete conversation, clear all conversations, remove model entry).
+- Alpha polish for the existing GGUF path: distinguish a loading or failed
+  registry from an empty one, keep Chat in sync on removal and unload, and
+  preserve the conversation binding on a cancelled model switch.
 
 ### Phase 5 -- MVP hardening and packaging (**Shipped** / alpha)
 

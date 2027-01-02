@@ -9,6 +9,7 @@ import { ipc, type RuntimeStatus, type Settings as SettingsType } from "./lib/ip
 import { isScreenMounted, type Screen } from "./lib/screens";
 import { createRouteEnabled, isCreateRouteHash } from "./lib/createRoute";
 import { applyTheme } from "./lib/theme";
+import { useRuntimeStatus } from "./lib/modelSession";
 
 import { BrandMark } from "./components/BrandMark";
 
@@ -34,15 +35,7 @@ export default function App() {
   const [CreateScreen, setCreateScreen] =
     useState<ComponentType | null>(null);
   const [settings, setSettings] = useState<SettingsType | null>(null);
-  const [runtime, setRuntime] = useState<RuntimeStatus>(stoppedStatus);
-
-  const refreshRuntime = useCallback(async () => {
-    try {
-      setRuntime(await ipc.runtimeStatus());
-    } catch {
-      setRuntime(stoppedStatus);
-    }
-  }, []);
+  const { runtime, refreshRuntime } = useRuntimeStatus(stoppedStatus);
 
   useEffect(() => {
     if (!createRouteEnabled) return;
@@ -70,6 +63,10 @@ export default function App() {
     const t = setInterval(() => void refreshRuntime(), 4000);
     return () => clearInterval(t);
   }, [refreshRuntime]);
+
+  const finishOnboarding = useCallback(() => {
+    setSettings((saved) => saved && { ...saved, onboarding_complete: true });
+  }, []);
 
   // Settings is the single owner of the theme value; every screen that saves
   // settings reports back through setSettings so this applies immediately.
@@ -102,9 +99,7 @@ export default function App() {
     return (
       <FirstRun
         settings={settings}
-        onComplete={() =>
-          setSettings({ ...settings, onboarding_complete: true })
-        }
+        onComplete={finishOnboarding}
       />
     );
   }

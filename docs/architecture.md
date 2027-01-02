@@ -109,6 +109,13 @@ blocked at the network layer.
 Non-chat concerns (conversations, settings, model registry, diagnostics) always
 go through typed Tauri commands backed by the Rust core, never HTTP.
 
+The frontend treats runtime and model list reads as snapshots: a later refresh
+supersedes an older request. Registry edits invalidate mounted views even if
+the initiating screen has closed. Before Models unloads or replaces the engine,
+Chat cancels its stream through the existing partial-response path. A successful
+start command can also report cancellation: only a ready result for the
+requested model may change a conversation's model binding.
+
 ## 4. Process lifetime
 
 - The Rust core creates a **Windows Job Object** with

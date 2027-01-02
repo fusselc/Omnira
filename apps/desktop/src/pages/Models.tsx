@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FilePlus, Play, Trash2, AlertTriangle, Pencil } from "lucide-react";
 import { pickGgufFile } from "../lib/dialog";
 import {
@@ -12,6 +12,7 @@ import { acquire, release } from "../lib/singleFlight";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { UnloadRuntimeButton } from "../components/UnloadRuntimeButton";
 import { formatBytes, formatWhen } from "../lib/format";
+import { beforeModelStop, registryChanged, useModelRegistry } from "../lib/modelSession";
 
 export function Models({
   runtime,
@@ -20,7 +21,7 @@ export function Models({
   runtime: RuntimeStatus;
   refreshRuntime: () => Promise<void>;
 }) {
-  const [models, setModels] = useState<ModelEntry[]>([]);
+  const { models, pending, failure, reload } = useModelRegistry();
   const [error, setError] = useState<AppError | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadingId, setLoadingId] = useState<string | null>(null);
@@ -28,21 +29,17 @@ export function Models({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
 
-  const reload = useCallback(async () => {
-    setModels(await ipc.listModels());
-  }, []);
-
   useEffect(() => {
     void reload();
   }, [reload]);
 
   const addModel = async () => {
     setError(null);
-    const selected = await pickGgufFile();
-    if (!selected) return;
     try {
+      const selected = await pickGgufFile();
+      if (!selected) return;
       await ipc.addModel(selected);
-      await reload();
+      registryChanged();
     } catch (e) {
       setError(toAppError(e));
     }
@@ -54,11 +51,12 @@ export function Models({
     setBusy(true);
     setLoadingId(id);
     try {
+      if (runtime.state === "ready" && id !== runtime.model_id) beforeModelStop();
       await ipc.startRuntime(id);
-      await reload();
     } catch (e) {
       setError(toAppError(e));
     } finally {
+      registryChanged();
       release(startLockRef);
       setBusy(false);
       setLoadingId(null);
@@ -67,15 +65,21 @@ export function Models({
   };
 
   const removeModel = async (id: string) => {
+    if (!acquire(startLockRef)) return;
+    setBusy(true);
     setError(null);
     try {
       // The core unloads the engine if this model is the one running.
+      if (runtime.model_id === id) beforeModelStop();
       await ipc.removeModel(id);
     } catch (e) {
       setError(toAppError(e));
+    } finally {
+      registryChanged();
+      await refreshRuntime();
+      release(startLockRef);
+      setBusy(false);
     }
-    await reload();
-    await refreshRuntime();
   };
 
   const startRename = (model: ModelEntry, e: React.MouseEvent | React.KeyboardEvent) => {
@@ -103,7 +107,7 @@ export function Models({
     }
     try {
       await ipc.renameModel(id, trimmed);
-      await reload();
+      registryChanged();
       cancelRename();
     } catch (e) {
       setError(toAppError(e));
@@ -112,7 +116,7 @@ export function Models({
 
   return (
     <div className="mx-auto flex h-full max-w-4xl flex-col gap-4 overflow-y-auto px-8 py-6">
-      <header className="flex items-center justify-between">
+      <header className="flex items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold">Models</h1>
           <p className="mt-1 text-sm text-brand-textMuted">
@@ -122,7 +126,7 @@ export function Models({
         </div>
         <button
           onClick={() => void addModel()}
-          className="flex items-center gap-2 rounded-lg bg-accent-primary px-4 py-2 text-sm font-medium text-white hover:bg-accent-primary/90"
+          className="flex shrink-0 items-center gap-2 rounded-lg bg-accent-primary px-4 py-2 text-sm font-medium text-white hover:bg-accent-primary/90"
         >
           <FilePlus size={16} />
           Add model
@@ -131,7 +135,16 @@ export function Models({
 
       {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
 
-      {models.length === 0 ? (
+      {failure ? (
+        <div>
+          <ErrorBanner error={failure} />
+          <button className="mt-2 text-sm underline" onClick={() => void reload()}>
+            Retry loading models
+          </button>
+        </div>
+      ) : pending && models.length === 0 ? (
+        <p role="status">Checking local models...</p>
+      ) : models.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-brand-border py-16 text-center">
           <h2 className="text-lg font-medium">No models added yet</h2>
           <p className="max-w-md text-sm text-brand-textMuted">
@@ -157,12 +170,12 @@ export function Models({
             return (
               <li
                 key={m.id}
-                className="flex items-center gap-4 rounded-xl border border-brand-border bg-brand-card px-5 py-4"
+                className="flex flex-wrap items-center gap-4 rounded-xl border border-brand-border bg-brand-card px-5 py-4"
                 onKeyDown={(e) => {
                   if (e.key === "F2" && editingId !== m.id) startRename(m, e);
                 }}
               >
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 basis-52">
                   <div className="flex items-center gap-2">
                     {editingId === m.id ? (
                       <input
@@ -209,10 +222,10 @@ export function Models({
                         Loading...
                       </span>
                     )}
-                    {m.status === "missing" && (
+                    {m.status !== "ok" && (
                       <span className="flex items-center gap-1 rounded-full bg-accent-warning/15 px-2 py-0.5 text-[11px] text-accent-warning">
                         <AlertTriangle size={11} />
-                        File missing
+                        {m.status === "missing" ? "File missing" : "Invalid file"}
                       </span>
                     )}
                   </div>
@@ -222,6 +235,11 @@ export function Models({
                   <p className="mt-1 text-xs text-brand-textMuted">
                     {formatBytes(m.file_size_bytes)} - Last used {formatWhen(m.last_used_at)}
                   </p>
+                  {m.status === "invalid" && (
+                    <p className="mt-1 text-xs text-accent-warning">
+                      This file does not look like a valid GGUF model. Choose a different .gguf file.
+                    </p>
+                  )}
                   {m.status === "missing" && (
                     <p className="mt-1 text-xs text-accent-warning">
                       This file has moved or been deleted. Put it back, or remove
@@ -241,23 +259,26 @@ export function Models({
                       <Pencil size={13} />
                     </button>
                   )}
-                  <button
+                  {!active && <button
                     onClick={() => void useModel(m.id)}
-                    disabled={m.status !== "ok" || busy || starting || runtime.state === "starting"}
+                    disabled={pending || m.status !== "ok" || busy || starting || runtime.state === "starting"}
                     className="flex items-center gap-1.5 rounded-lg border border-brand-border px-3 py-1.5 text-xs hover:bg-brand-hover disabled:opacity-40"
                   >
                     <Play size={13} />
-                    {active ? "Restart" : "Use"}
-                  </button>
+                    Use
+                  </button>}
                   {(active || starting) && (
                     <UnloadRuntimeButton
-                      runtime={runtime}
+                      runtime={starting ? { ...runtime, state: "starting" } : runtime}
                       refreshRuntime={refreshRuntime}
+                      onBeforeStop={beforeModelStop}
                       onError={setError}
                     />
                   )}
                   <button
                     onClick={() => void removeModel(m.id)}
+                    disabled={busy || pending || starting}
+                    aria-label={"Remove " + m.name + " from Omnira"}
                     className="rounded-lg border border-brand-border p-2 text-brand-textMuted hover:bg-brand-hover hover:text-accent-danger"
                     title="Remove from Omnira (your file is not deleted)"
                   >
