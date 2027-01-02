@@ -152,7 +152,11 @@ export function Create() {
   const [sampler, setSampler] = useState("");
   const [jobState, setJobState] = useState<ImageJobUiState>(initialImageJobState);
   const [starting, setStarting] = useState(false);
-  const [resultUrl, setResultUrl] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ id: string; url: string | null } | null>(null);
+  const [galleryState, setGalleryState] = useState<"loading" | "ready" | "error">("loading");
+  const galleryRead = useRef(0);
+  const modelRead = useRef(0);
+  const [clearing, setClearing] = useState(false);
   const [error, setError] = useState<AppError | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
@@ -175,18 +179,32 @@ export function Create() {
     width,
     height,
     active,
-    starting,
+    starting: starting || clearing,
     runtimeReady,
   });
 
   const reloadModels = useCallback(async () => {
+    const request = ++modelRead.current;
     const list = await ipc.listImageModels();
+    if (request !== modelRead.current) return [];
     setModels(list);
     return list;
   }, []);
 
   const reloadImages = useCallback(async () => {
-    setImages(await ipc.listImages());
+    const request = ++galleryRead.current;
+    setGalleryState("loading");
+    try {
+      const list = await ipc.listImages();
+      if (request !== galleryRead.current) return;
+      setImages(list);
+      setPreview((current) => current && list.some(
+        (image) => image.id === current.id && image.status === "ok",
+      ) ? current : null);
+      setGalleryState("ready");
+    } catch {
+      if (request === galleryRead.current) setGalleryState("error");
+    }
   }, []);
 
   useEffect(() => {
@@ -207,10 +225,10 @@ export function Create() {
           setWidthText(dim);
           setHeightText(dim);
         }
-        await reloadImages();
       } catch (e) {
         if (live) setError(toAppError(e));
       }
+      if (live) await reloadImages();
     })();
     return () => {
       live = false;
@@ -232,25 +250,17 @@ export function Create() {
     }
   }, [jobState.status]);
 
-  // On completion, refresh the gallery and show the new image.
+  // Reuse the gallery's read instead of fetching a second full-size data URL.
+  // Selection is independent of the last job and may change during that read.
   useEffect(() => {
     if (jobState.status !== "completed" || !jobState.imageId) return;
-    const imageId = jobState.imageId;
-    let live = true;
-    void (async () => {
-      try {
-        const url = await ipc.imageRead(imageId);
-        if (!live) return;
-        setResultUrl(url);
-        await reloadImages();
-      } catch (e) {
-        if (live) setError(toAppError(e));
-      }
-    })();
-    return () => {
-      live = false;
-    };
+    setPreview({ id: jobState.imageId, url: null });
+    void reloadImages();
   }, [jobState.status, jobState.imageId, reloadImages]);
+
+  const previewReady = useCallback((id: string, url: string) => {
+    setPreview((current) => current?.id === id && !current.url ? { id, url } : current);
+  }, []);
 
   const selectModel = (id: string) => {
     setSelectedModelId(id);
@@ -264,9 +274,9 @@ export function Create() {
 
   const addModel = async () => {
     setError(null);
-    const selected = await pickImageModelFile();
-    if (!selected) return;
     try {
+      const selected = await pickImageModelFile();
+      if (!selected) return;
       const entry = await ipc.addImageModel(selected);
       const list = await reloadModels();
       if (list.some((m) => m.id === entry.id)) {
@@ -284,8 +294,9 @@ export function Create() {
     setError(null);
     try {
       await ipc.removeImageModel(id);
+      setModels((current) => current.filter((m) => m.id !== id));
+      setSelectedModelId((current) => current === id ? "" : current);
       await reloadModels();
-      if (selectedModelId === id) setSelectedModelId("");
     } catch (e) {
       setError(toAppError(e));
     }
@@ -307,7 +318,8 @@ export function Create() {
     if (!generateEnabled || !selectedModel) return;
     if (!acquire(startLockRef)) return;
     setError(null);
-    setResultUrl(null);
+    setPreview(null);
+    setConfirmClear(false);
     setStarting(true);
     const jobId = crypto.randomUUID();
     jobIdRef.current = jobId;
@@ -360,8 +372,10 @@ export function Create() {
     setError(null);
     try {
       await ipc.deleteImage(id);
+      setConfirmClear(false);
+      setImages((current) => current.filter((image) => image.id !== id));
+      setPreview((current) => current?.id === id ? null : current);
       await reloadImages();
-      if (jobState.imageId === id) setResultUrl(null);
     } catch (e) {
       setError(toAppError(e));
     }
@@ -374,12 +388,17 @@ export function Create() {
     }
     setConfirmClear(false);
     setError(null);
+    setClearing(true);
     try {
       await ipc.clearImages();
-      setResultUrl(null);
-      await reloadImages();
+      ++galleryRead.current;
+      setPreview(null);
+      setImages([]);
+      setGalleryState("ready");
     } catch (e) {
       setError(toAppError(e));
+    } finally {
+      setClearing(false);
     }
   };
 
@@ -662,9 +681,9 @@ export function Create() {
             <p className="text-sm text-brand-textMuted">Done.</p>
           )}
         </div>
-        {resultUrl && (
+        {preview?.url && (
           <img
-            src={resultUrl}
+            src={preview.url}
             alt="Generated image"
             className="mt-4 max-h-[420px] rounded-xl border border-brand-border object-contain"
           />
@@ -677,18 +696,26 @@ export function Create() {
           {images.length > 0 && (
             <button
               onClick={() => void clearImages()}
-              disabled={active || starting}
+              onKeyDown={(e) => { if (e.key === "Escape") setConfirmClear(false); }}
+              disabled={active || starting || clearing}
               className={`rounded-lg px-3 py-1.5 text-xs ${
                 confirmClear
                   ? "bg-accent-danger text-white hover:bg-accent-danger/90"
                   : "border border-accent-danger/40 text-accent-danger hover:bg-accent-danger/10"
               } disabled:opacity-40`}
             >
-              {confirmClear ? "Click again to confirm" : "Clear all images"}
+              {clearing ? "Clearing..." : confirmClear ? "Click again to confirm" : "Clear all images"}
             </button>
           )}
         </div>
-        {images.length === 0 ? (
+        {galleryState === "error" && (
+          <p role="alert" className="mb-3 text-sm">
+            Could not refresh the gallery.{" "}
+            <button className="underline" onClick={() => void reloadImages()}>Retry gallery</button>
+          </p>
+        )}
+        {galleryState === "loading" && <p role="status" className="text-sm">Loading gallery...</p>}
+        {images.length === 0 && galleryState === "ready" ? (
           <p className="text-sm text-brand-textMuted">
             No images yet. Generated images will appear here.
           </p>
@@ -699,7 +726,8 @@ export function Create() {
                 key={image.id}
                 image={image}
                 onDelete={() => void deleteImage(image.id)}
-                onSelect={(url) => setResultUrl(url)}
+                onSelect={(url) => setPreview({ id: image.id, url })}
+                onReady={preview?.id === image.id && !preview.url ? previewReady : undefined}
               />
             ))}
           </ul>
@@ -744,13 +772,19 @@ function GalleryItem({
   image,
   onDelete,
   onSelect,
+  onReady,
 }: {
   image: ImageEntry;
   onDelete: () => void;
   onSelect: (url: string) => void;
+  onReady?: (id: string, url: string) => void;
 }) {
   const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    setUrl(null);
+    setFailed(false);
     if (image.status !== "ok") return;
     let live = true;
     void ipc
@@ -759,12 +793,16 @@ function GalleryItem({
         if (live) setUrl(loaded);
       })
       .catch(() => {
-        // The gallery entry stays listed; its file status explains it.
+        if (live) setFailed(true);
       });
     return () => {
       live = false;
     };
-  }, [image.id, image.status]);
+  }, [image.id, image.status, attempt]);
+
+  useEffect(() => {
+    if (url && image.status === "ok") onReady?.(image.id, url);
+  }, [image.id, image.status, onReady, url]);
 
   return (
     <li className="rounded-xl border border-brand-border p-3">
@@ -781,6 +819,11 @@ function GalleryItem({
             className="max-h-40 w-full rounded-lg object-contain"
           />
         </button>
+      ) : image.status === "ok" && failed ? (
+        <div className="flex h-40 flex-col items-center justify-center gap-2 text-sm">
+          <p>Preview unavailable.</p>
+          <button className="underline" onClick={() => setAttempt((n) => n + 1)}>Retry preview</button>
+        </div>
       ) : (
         <div className="flex h-40 items-center justify-center rounded-lg bg-brand-deep text-xs text-brand-textMuted">
           {image.status === "ok" ? "Loading..." : "File missing"}
