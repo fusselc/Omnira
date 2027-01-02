@@ -20,31 +20,46 @@ export function FirstRun({
   const [dataDir, setDataDir] = useState("...");
   const [error, setError] = useState<AppError | null>(null);
   const [addedModel, setAddedModel] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    void ipc.diagnosticsSnapshot().then((s) => setDataDir(s.data_dir));
+    void ipc.diagnosticsSnapshot().then(
+      (s) => setDataDir(s.data_dir),
+      () => setDataDir("Location unavailable. Check Settings after setup."),
+    );
   }, []);
 
   const finish = async () => {
-    await ipc.saveSettings({ ...settings, onboarding_complete: true });
-    onComplete();
+    setBusy(true);
+    setError(null);
+    try {
+      await ipc.saveSettings({ ...settings, onboarding_complete: true });
+      onComplete();
+    } catch (e) {
+      setError(toAppError(e));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const pickModel = async () => {
     setError(null);
-    const selected = await pickGgufFile();
-    if (!selected) return;
+    setBusy(true);
     try {
+      const selected = await pickGgufFile();
+      if (!selected) return;
       const model = await ipc.addModel(selected);
       setAddedModel(model.name);
     } catch (e) {
       setError(toAppError(e));
+    } finally {
+      setBusy(false);
     }
   };
 
   return (
-    <div className="flex h-full items-center justify-center bg-brand-deep">
-      <div className="w-full max-w-lg rounded-2xl border border-brand-border bg-brand-card p-8">
+    <div className="flex h-full justify-center overflow-y-auto bg-brand-deep p-4">
+      <div className="my-auto w-full max-w-lg rounded-2xl border border-brand-border bg-brand-card p-8 [overflow-wrap:anywhere]">
         {step === 0 && (
           <div className="flex flex-col items-center gap-4 text-center">
             <BrandMark size="lg" />
@@ -117,12 +132,13 @@ export function FirstRun({
             {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
             {addedModel ? (
               <p className="rounded-xl border border-accent-success/30 bg-accent-success/10 px-4 py-3 text-sm">
-                Added <span className="font-medium">{addedModel}</span>. You are
-                ready to chat.
+                Added <span className="font-medium">{addedModel}</span>. Select
+                it in Chat to load it.
               </p>
             ) : (
               <button
                 onClick={() => void pickModel()}
+                disabled={busy}
                 className="w-full rounded-xl border border-brand-border py-2.5 text-sm hover:bg-brand-hover"
               >
                 Choose a .gguf file...
@@ -131,15 +147,17 @@ export function FirstRun({
             <div className="flex gap-3">
               <button
                 onClick={() => setStep(1)}
+                disabled={busy}
                 className="w-1/3 rounded-xl border border-brand-border py-2.5 text-sm font-medium hover:bg-brand-hover"
               >
                 Back
               </button>
               <button
                 onClick={() => void finish()}
+                disabled={busy}
                 className="w-2/3 rounded-xl bg-accent-primary py-2.5 text-sm font-medium text-white hover:bg-accent-primary/90"
               >
-                {addedModel ? "Start chatting" : "Skip for now"}
+                {addedModel ? "Go to Chat" : "Skip for now"}
               </button>
             </div>
           </div>

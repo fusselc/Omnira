@@ -5,12 +5,12 @@ import { Chat } from "./pages/Chat";
 import { Models } from "./pages/Models";
 import { Settings } from "./pages/Settings";
 import { Diagnostics } from "./pages/Diagnostics";
-import { ipc, type RuntimeStatus, type Settings as SettingsType } from "./lib/ipc";
+import type { RuntimeStatus, Settings as SettingsType } from "./lib/ipc";
 import { isScreenMounted, type Screen } from "./lib/screens";
 import { createRouteEnabled, isCreateRouteHash } from "./lib/createRoute";
 import { applyTheme } from "./lib/theme";
 
-import { BrandMark } from "./components/BrandMark";
+import { Startup, useStartup } from "./components/Startup";
 
 const stoppedStatus: RuntimeStatus = {
   state: "stopped",
@@ -26,6 +26,7 @@ const stoppedStatus: RuntimeStatus = {
 };
 
 export default function App() {
+  const { ipc, error } = useStartup();
   const [screen, setScreen] = useState<Screen>("chat");
   // Hidden dev-only Create route (Step 6): hash-selected, no navigation
   // entry. The screen module is loaded by dynamic import under the
@@ -78,13 +79,7 @@ export default function App() {
   }, [settings?.theme]);
 
   if (!settings) {
-    return (
-      <div className="flex h-full items-center justify-center bg-brand-deep">
-        <div className="flex flex-col items-center gap-4 animate-pulse">
-          <BrandMark size="lg" />
-        </div>
-      </div>
-    );
+    return <Startup error={error} retry={() => void ipc.getSettings().then(setSettings)} />;
   }
 
   if (createRouteEnabled && createRouteActive && CreateScreen) {
