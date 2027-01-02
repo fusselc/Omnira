@@ -83,7 +83,7 @@ now. When those features are designed:
 | Capability | Status | Phase / timing | Provider / runtime (planned) | Notes for agents |
 |---|---|---|---|---|
 | Local GGUF chat (stream, stop, persist) | Shipped | MVP Phases 0–5 / alpha; Phase 6 CUDA routing | `ChatProvider` / llama-server CUDA/Vulkan/CPU | Current product core; CUDA runtime is optional |
-| Model registry (in-place GGUF; rename; remove without deleting file) | Shipped | MVP | Registry in Rust / SQLite | No model downloads |
+| Model registry (in-place GGUF; rename; remove without deleting file) | Shipped | MVP | Registry in Rust / SQLite | No model downloads. Chat refreshes after registry edits; only a confirmed ready load changes the conversation binding. See [architecture](architecture.md#3-chat-data-path) |
 | Local persistence, settings, diagnostics | Shipped | MVP | Rust core | Prompt-free logs; redacted export |
 | Packaged Windows alpha (NSIS, offline-capable) | Shipped | Phase 5 / `v0.1.0-alpha` | Bundled Vulkan+CPU runtimes | WebView2 prerequisite; unsigned internal alpha |
 | CUDA acceleration for existing ChatProvider | Shipped | Phase 6 | Same `ChatProvider`; CUDA llama-server variant | Same Chat UI; Diagnostics names the selected runtime variant; not TensorRT diffusion |
