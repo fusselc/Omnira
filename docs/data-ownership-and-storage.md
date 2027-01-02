@@ -77,6 +77,9 @@ SQLite database should not ride along with roaming profile sync.
 `config\settings.json` stores user-editable preferences:
 
 - Theme preference
+- `chat_context_tokens`: chat context ceiling in tokens, a power of two from
+  2,048 to 131,072. Missing or unsupported values use 8,192 without resetting
+  other preferences. No conversation content is stored in this field.
 - Advanced runtime preferences (custom runtime path override, recorded working
   runtime variant)
 - Onboarding complete flag

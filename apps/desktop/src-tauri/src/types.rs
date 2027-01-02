@@ -332,10 +332,39 @@ pub struct ChatEndpoint {
 // Settings
 // ---------------------------------------------------------------------------
 
+/// Numeric preference at the settings boundary. Invalid edits should not
+/// discard the rest of a user's settings or reach the engine as raw flags.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(from = "serde_json::Value")]
+pub struct ChatContext(u64);
+
+impl Default for ChatContext {
+    fn default() -> Self {
+        Self(8192)
+    }
+}
+
+impl From<serde_json::Value> for ChatContext {
+    fn from(value: serde_json::Value) -> Self {
+        match value.as_u64() {
+            Some(n @ 2048..=131072) if n.is_power_of_two() => Self(n),
+            _ => Self::default(),
+        }
+    }
+}
+
+impl ChatContext {
+    pub(crate) fn for_model(self, trained: Option<u64>) -> u64 {
+        let ceiling = trained.filter(|n| *n > 0).unwrap_or(Self::default().0);
+        self.0.min(ceiling)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: String,
+    pub chat_context_tokens: ChatContext,
     /// Optional custom runtime path override (Settings screen).
     pub runtime_path_override: Option<String>,
     /// Recorded working runtime variant from a previous run.
@@ -356,6 +385,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "dark".to_string(),
+            chat_context_tokens: ChatContext::default(),
             runtime_path_override: None,
             preferred_runtime_variant: None,
             preferred_image_runtime_variant: None,

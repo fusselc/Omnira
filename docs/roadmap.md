@@ -83,6 +83,9 @@ now. When Phase 10 (or related) work is designed:
 - Process supervisor (Windows Job Object), port reservation + spawn + health
   gating, Vulkan -> CPU runtime selection, SSE streaming, cancellation, GGUF
   header sanity check, context-budget command, error normalization.
+- Advanced Settings can limit how much conversation the model can use on
+  the next load. The default stays at 8,192 tokens. The trained GGUF length
+  caps the preference, or 8,192 if unknown. Saved history is unaffected.
 - Exit criteria: cancellation demonstrably halts generation on the pinned
   release; no orphaned llama-server after force-kill; port-race retry works.
 
@@ -208,11 +211,6 @@ and must not be silently added to the current ChatProvider. See
   decision** (off by default; permission model before ship)
 - Cloud providers, accounts, sync, or telemetry as product defaults --
   **Requires explicit product decision** (not planned as default behavior)
-- Chat runtime `--ctx-size` is hardcoded to 8192 and only clamped *down* to a
-  model's trained length when that is smaller. Models trained above 8192
-  (for example 131072) are silently truncated. Follow-up: a Settings-exposed
-  context size, capped by the model's trained length -- do not change the
-  runtime default until that lands.
 
 Model display-name renaming (H3) shipped in the Models screen (registry name
 only; GGUF path unchanged).

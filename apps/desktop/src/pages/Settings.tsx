@@ -144,6 +144,31 @@ export function Settings({
       </Section>
 
       <Section title="Advanced runtime">
+        <details className="mb-4 border-b border-brand-border pb-4 text-sm">
+          <summary className="cursor-pointer rounded focus-visible:outline-accent-primary">
+            Chat history limit
+          </summary>
+          <label className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            Context size
+            <select
+              aria-describedby="context-help"
+              value={settings.chat_context_tokens}
+              onChange={(e) => update({ chat_context_tokens: Number(e.target.value) })}
+              className="max-w-full rounded-lg border border-brand-border bg-brand-card px-3 py-1.5 focus-visible:outline-accent-primary"
+            >
+              {[2048, 4096, 8192, 16384, 32768, 65536, 131072].map((tokens) => (
+                <option key={tokens} value={tokens}>
+                  {tokens.toLocaleString()} tokens{tokens === 8192 ? " (default)" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p id="context-help" className="mt-2 text-xs leading-relaxed text-brand-textMuted">
+            This limits how much of a conversation the model can use, not how much is saved.
+            Larger limits use more memory. Omnira caps the limit at what the model supports,
+            or 8,192 tokens if unknown. Unload and reload the model to apply a change.
+          </p>
+        </details>
         <label className="block text-sm">
           <span className="text-brand-textMuted">
             Custom runtime path (optional). Leave empty to use the engine that

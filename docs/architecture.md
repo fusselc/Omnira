@@ -169,6 +169,12 @@ port from log output.
   cannot spawn two children. Conversation history persists in
   SQLite independently; only a live generation is interrupted. Sending while
   generating is disabled in the UI and rejected at the API.
+- **Chat context preference:** Settings stores a token ceiling, not a promise
+  of usable history. The core caps it against the positive trained length
+  read from the current file at load time. Absent or zero metadata limits it
+  to 8,192. The same value drives every fallback attempt, the runtime status
+  in Diagnostics and the character budget. Settings changes never interrupt a
+  live model or reconfigure it in place; unload and load again to apply.
 - **Context overflow:** oldest-first truncation. The Rust core knows the runtime
   context size (it sets `--ctx-size` and reads GGUF metadata during the header
   sanity check) and exposes `context_chars_budget` -- a conservative character

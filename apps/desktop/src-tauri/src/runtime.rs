@@ -23,9 +23,6 @@ use crate::logging;
 use crate::process;
 use crate::types::{RuntimeState, RuntimeStatus, RuntimeVariant};
 
-/// Default context size Omnira requests from llama-server. Clamped to the
-/// model's trained context length when that is smaller.
-const DEFAULT_CTX_SIZE: u64 = 8192;
 /// Conservative chars-per-token approximation (docs/chat-provider.md sec. 5).
 const CHARS_PER_TOKEN: u64 = 3;
 /// Fraction of the context reserved for the response.
@@ -901,11 +898,28 @@ pub async fn start_cancellable(
     trained_context_length: Option<u64>,
     cancel: &StartCancel,
 ) -> Result<StartOutcome, AppError> {
-    let ctx_size = match trained_context_length {
-        Some(trained) if trained > 0 => DEFAULT_CTX_SIZE.min(trained),
-        _ => DEFAULT_CTX_SIZE,
-    };
+    start_with_context(
+        resource_dir,
+        override_path,
+        preferred,
+        model_path,
+        model_id,
+        crate::types::ChatContext::default().for_model(trained_context_length),
+        cancel,
+    )
+    .await
+}
 
+/// Start with a model-capped budget shared by every variant attempt.
+pub(crate) async fn start_with_context(
+    resource_dir: Option<PathBuf>,
+    override_path: Option<String>,
+    preferred: Option<RuntimeVariant>,
+    model_path: String,
+    model_id: String,
+    ctx_size: u64,
+    cancel: &StartCancel,
+) -> Result<StartOutcome, AppError> {
     // CUDA gate: binary on disk (never a Settings override path) *and* an
     // NVIDIA GPU detected. The DXGI probe only runs when the binary exists,
     // which is never the case in the default Vulkan+CPU install.
@@ -934,7 +948,7 @@ pub async fn start_cancellable(
 /// Stop is never followed by a fallback spawn. The first error wins when
 /// every variant fails.
 ///
-/// Extracted from `start_cancellable` so the fallback policy can be tested
+/// Extracted from `start_with_context` so the fallback policy can be tested
 /// with mocked per-variant outcomes instead of real llama-server processes.
 async fn run_variant_attempts<F, Fut>(
     order: Vec<RuntimeVariant>,
@@ -1007,6 +1021,57 @@ pub async fn stop(mut rt: ManagedRuntime) {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn chat_context_is_backward_compatible_and_rejects_invalid_edits() {
+        use crate::types::Settings;
+        use serde_json::json;
+        let old: Settings = serde_json::from_value(json!({"theme":"light"})).unwrap();
+        assert_eq!(old.chat_context_tokens.for_model(Some(131072)), 8192);
+        for invalid in [
+            json!(0),
+            json!(-1),
+            json!(2049),
+            json!(262144),
+            json!("bad"),
+            json!(null),
+        ] {
+            let config: Settings = serde_json::from_value(json!({
+                "theme": "light", "chat_context_tokens": invalid
+            }))
+            .unwrap();
+            assert_eq!(config, old);
+        }
+    }
+
+    #[test]
+    fn chat_context_caps_at_load_without_changing_the_saved_limit() {
+        use crate::types::Settings;
+        for n in [2048_u64, 4096, 8192, 16384, 32768, 65536, 131072] {
+            let settings: Settings = serde_json::from_value(serde_json::json!({
+                "chat_context_tokens": n
+            }))
+            .unwrap();
+            let limit = settings.chat_context_tokens;
+            assert_eq!(limit.for_model(Some(1024)), 1024);
+            assert_eq!(limit.for_model(Some(131072)), n);
+            assert_eq!(limit.for_model(None), n.min(8192));
+            assert_eq!(limit.for_model(Some(0)), n.min(8192));
+            assert_eq!(
+                serde_json::to_value(&settings).unwrap()["chat_context_tokens"],
+                n
+            );
+        }
+    }
+
+    #[test]
+    fn context_flag_and_history_budget_use_the_same_effective_size() {
+        let requested = crate::types::ChatContext::from(serde_json::json!(65536));
+        let effective = requested.for_model(Some(24576));
+        let args = server_args(4242, "test", "model.gguf", effective);
+        assert!(args.windows(2).any(|pair| pair == ["--ctx-size", "24576"]));
+        assert_eq!(context_chars_budget(effective), 55296);
+    }
 
     #[test]
     fn cuda_variant_serializes_as_snake_case() {

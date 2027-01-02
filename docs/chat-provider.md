@@ -91,6 +91,10 @@ exercised automatically if the proxy chat path is in use.
 
 ## 5. Context budget
 
+The next model load uses the advanced Settings limit (default 8,192 tokens)
+capped at the model's trained length, or at 8,192 if that length is unknown.
+Saving a preference does not change a running session's budget.
+
 The Rust core exposes `context_chars_budget` via a Tauri command: a
 conservative character budget derived from the runtime `--ctx-size` using a
 fixed ~3 chars/token approximation, with headroom reserved for the response.

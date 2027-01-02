@@ -242,18 +242,20 @@ pub async fn start_runtime(
     let preferred = settings.preferred_runtime_variant;
     let path = model.path.clone();
     let started_id = model_id.clone();
-    let trained = info.trained_context_length;
+    let ctx_size = settings
+        .chat_context_tokens
+        .for_model(info.trained_context_length);
 
     let status = state
         .runtime
         .start_serialized(&model_id, move |token| async move {
-            runtime::start_cancellable(
+            runtime::start_with_context(
                 resource_dir,
                 override_path,
                 preferred,
                 path,
                 started_id,
-                trained,
+                ctx_size,
                 &token,
             )
             .await
