@@ -1,9 +1,13 @@
 # Phase 7 Step 8 Evidence: Release Acceptance
 
-**Status: PENDING manual Windows acceptance. Do not merge or release.**
-The pre-check below was run on an older revision on a VM with no GPU.
-It is historical evidence only, not a test of the rebased candidate. Step 8
-merges only when all 14 maintainer results are verified and signed.
+**Status: PENDING Item 20 (disconnected offline run) and maintainer sign-off. Do not merge or release.**
+The 2026-12-22 pre-check below was run on an older revision on a VM with no GPU
+(historical evidence only). The 2027-01-01 Windows RTX 2070 candidate run below
+tested the rebased candidate (`68310cf` / branch `10c2050`) on real NVIDIA
+hardware across 12 of 14 criteria; Criterion 7 (Item 20 truly disconnected
+offline run) was explicitly skipped during this session, and Criterion 14
+(security/packaging doc review) + maintainer sign-off remain pending. Step 8
+merges only when all 14 criteria are verified and signed.
 
 - **Windows candidate code:** `68310cf9445477e4c29c42f64a0716d3ba50ab14`
   (rebased onto `fe4b95c`, including #82 through #85). Only Markdown may
@@ -19,97 +23,113 @@ merges only when all 14 maintainer results are verified and signed.
 | Run | Installer | Size | SHA-256 |
 | --- | --- | --- | --- |
 | Historical agent pre-check (`27e9134`) | `Omnira_0.1.0_x64-setup.exe` | 47,003,275 B | `A9A826053E3AC7C5693A47D8D9EDCF88B7BB8DD90BA81F79FB13B459ED083BD7` |
-| Maintainer | PENDING | PENDING | PENDING |
+| Windows RTX 2070 candidate (`68310cf`, default Vulkan+CPU) | `Omnira_0.1.0_x64-setup.exe` | 46,988,314 B | `93CCCCBDEE3CE74D40A7D136EFF52F62DF7307E1A159CC586ADF0265AC7D75F9` |
+| Windows RTX 2070 local-only CUDA build (`68310cf`, `-IncludeCuda`) | `Omnira_0.1.0_x64-setup.exe` | 395,853,495 B | `03D35266EAD72FCA8C1A31996CF9497C78E5C0F47AC0ED3097A2991C76B03BDD` |
+| Maintainer sign-off hash | PENDING (confirm standard candidate above after Item 20) | PENDING | PENDING |
 
 Builds are not byte-reproducible, so a rebuild from the same commit has a
 different hash. The signed-off hash is the one that goes into the roadmap.
 
-## Historical agent pre-check and pending maintainer results
+## Windows RTX 2070 candidate run (`68310cf` / `10c2050`)
 
-- **When:** 2026-12-22, 20:29 to 20:32 (UTC-6). An earlier candidate, `b3c16cf`,
-  was checked from 20:16 to 20:26 and led to the two fixes in `27e9134`.
-- **Machine:** Windows Server 2022 VM, 4 vCPU, 16 GB RAM, no GPU and no Vulkan
-  driver. WebView2 159.0.4402.78.
-- **Install:** NSIS package installed over a clean uninstall. The repository's
-  `src-tauri\binaries` folder was moved away first, so only bundled engines
-  could be used.
-- **Models, in place:** SD 1.5 `v1-5-pruned-emaonly.safetensors` (4,265,146,304 B)
-  and Qwen2.5 0.5B Instruct Q4_K_M (491,400,032 B).
-- **Method:** the installed app was driven through its own UI over a WebView2
-  debug port that was set only for the test. Model files were added through the
-  real file picker. Jobs were 256x256 unless noted. Prompt text is not recorded.
+- **When:** 2026-12-30 to 2027-01-01 (UTC-6).
+- **Machine:** Windows 11 Home `10.0.26300`, 15.77 GiB RAM, NVIDIA GeForce RTX 2070
+  (8,192 MiB VRAM, driver `621.47`, CUDA UMD `13.5`).
+- **Clean GPU baseline:** Competing GPU processes closed before Items 3 and 16;
+  `nvidia-smi` confirmed `0 MiB / 8,192 MiB` used (`8,006 MiB` free), `0%` GPU,
+  no competing compute processes.
+- **Install & hygiene:** Installed NSIS packages (`46,988,314` B standard
+  candidate and `395,853,495` B `-IncludeCuda` build) over clean uninstalls.
+  `apps\desktop\src-tauri\binaries` was moved outside the repository before
+  every installed test, and a disposable `%LOCALAPPDATA%\Omnira` profile was
+  used (original profile backed up and restored byte-identical by SHA-256).
+- **Models, in place (size and modified time verified unchanged):**
+  - SD 1.5 `v1-5-pruned-emaonly.safetensors` (`4,265,146,304` B)
+  - SDXL `sd_xl_base_1.0.safetensors` (`6,938,078,334` B)
+  - Chat GGUFs: `LFM2.5-1.2B-Instruct-Q8_0.gguf` (`1,246,255,456` B) and
+    `gemma-4-E4B-it-Q4_K_M.gguf` (`5,335,289,664` B)
+- **Method:** Clean no-env-var launch via Windows Shell + `.NET UIAutomationClient`
+  / Win32 audit (Item 23, DevTools-disabled right-click, Start Menu shortcut,
+  Omnira ring icon), paired with a Node v27 WebView2 CDP driver + Win32 native
+  File Open dialog helper (`WM_SETTEXT`/`BM_CLICK`) for functional/telemetry
+  checks. Concurrent `nvidia-smi`, Windows `\GPU Process Memory` / `\GPU Engine`
+  counters, `netstat -ano`, `MainWindowHandle`, and raw-byte SQLite/PNG/log/export
+  scanners ran outside the repository. Synthetic prompt canaries are never
+  recorded here.
 
-| # | Criterion (short) | Agent pre-check | Maintainer |
-| --- | --- | --- | --- |
-| 1 | Installed build: add model, generate, see image | PASS on CPU. A 512x512, 8-step job took 184 s on `b3c16cf`; 256x256 jobs completed on `27e9134` | PENDING |
-| 2 | Progress visible; Cancel within 2 s, no worker left | PASS. Worker gone 29 ms after Cancel while loading and 59 ms while sampling. Progress, Cancel, and the form survived switching screens mid-job | PENDING |
-| 3 | Stored in `images\` with a row; visible after relaunch | PASS. 3 images shown after relaunch | PENDING |
-| 4 | Delete, clear all, remove model | PASS. Files and rows gone after relaunch; model file size and modified time unchanged; images kept after removing the model | PENDING |
-| 5 | Force-kill leaves no worker; staging cleaned | PASS. `sd-cli` and `llama-server` both gone; 1 staging folder and 1 prompt folder left, both 0 after the next launch | PENDING |
-| 6 | One code and friendly copy per failure | PARTIAL. Missing engine, missing file, and cancel on `27e9134`; invalid file and unsupported model on `b3c16cf`. Memory exhaustion needs a GPU | PENDING |
-| 7 | Works with networking disconnected (Item 20) | PARTIAL. All of Omnira's processes and WebView2 had outbound traffic blocked by firewall rules, and every job completed. The network was not disconnected | PENDING |
-| 8 | No listening socket during generation | PASS. `netstat -ano` lines for the worker PID: 0 loading, 0 sampling | PENDING |
-| 9 | Logs and redacted export carry no prompt or user path | PASS. 0 hits for 6 distinctive prompt words in logs, export, and worker arguments; no user name in the export | PENDING |
-| 10 | Saved image does not embed the prompt | PASS. Chunks are `IHDR`, `IDAT`, `IEND` only; 0 word hits | PENDING |
-| 11 | "Running locally"; variants only in Diagnostics | PASS. No variant word on Create while loading, sampling, or showing the missing-engine error; the Models tooltip reads "Engine: llama.cpp" | PENDING |
-| 12 | Chat regression and Phase 6 | PARTIAL. Chat loaded, answered during an image job, and stayed ready; history survived reinstall. QA sections 2 to 7 were not run in full, and CUDA needs an NVIDIA GPU | PENDING |
-| 13 | CI green with the required tests | PASS on `27e9134`, 7 of 7 checks. Historical local runs: 137 Rust lib tests on `b3c16cf`, 90 frontend tests | PENDING |
-| 14 | Docs and licenses updated | Done in this pull request; needs review | PENDING |
+## Historical agent pre-check (`27e9134`) and RTX 2070 candidate (`68310cf`) results
 
-Uninstall removed the program folder and left the database, images folder, and
-model files in place.
+Historical pre-check details (for context only): 2026-12-22, Windows Server 2022
+VM, 4 vCPU, 16 GB RAM, no GPU / no Vulkan driver, WebView2 `159.0.4402.78`,
+NSIS `27e9134`, SD 1.5 256x256 (plus 512x512 8-step on `b3c16cf`).
 
-**Opt-in harness** (`image_integration -- --ignored`, SD 1.5, 512x512): 3 passed.
-CPU happy path 53,070 ms, Vulkan variant happy path 60,249 ms, cancel during
-sampling returned in 138 ms.
+| # | Criterion (short) | Historical VM pre-check (`27e9134`) | Windows RTX 2070 candidate (`68310cf`) | Maintainer sign-off |
+| --- | --- | --- | --- | --- |
+| 1 | Installed build: add model, generate, see image | PASS on CPU (256x256; 512x512 8-step 184 s on `b3c16cf`) | PASS on clean-baseline RTX 2070 Vulkan. Clean no-env-var launch opened with `0` console windows, DevTools disabled (`0` Inspect items, `0` debug port). Models added in place via real picker (`SD 1.x` 512, `SDXL` 1024; sizes/mtimes unchanged). **Item 3** (SD 1.5 512x512, 20 steps): `10,014 ms`, `471,209` B PNG, `sd-cli.exe` peak `91%` `nvidia-smi` GPU / `50.6%` GPU engine / `2,448.8 MiB` dedicated VRAM (`0 -> 2,449 -> 0 MiB`), `variant=Vulkan`, `hwnd=0`. **Item 16** (SDXL 1024x1024, 20 steps): `37,089 ms`, `2,319,199` B PNG, `sd-cli.exe` peak `100%` `nvidia-smi` GPU / `75.5%` GPU engine / `5,480.4 MiB` dedicated VRAM (`0 -> 5,480 -> 0 MiB`), `variant=Vulkan`, `hwnd=0` | PENDING |
+| 2 | Progress visible; Cancel within 2 s, no worker left | PASS (29 ms loading, 59 ms sampling) | PASS. Loading, `Generating... Step n of 20`, and `Finishing...` visible. Mid-job nav (`Create -> Chat -> Settings -> Create`) preserved progress, Cancel, and prompt; `Clear all images` disabled mid-job. Cancel exited `sd-cli.exe` in `718 ms` (loading) and `692 ms` (sampling), `0` workers left, gallery unchanged | PENDING |
+| 3 | Stored in `images\` with a row; visible after relaunch | PASS (3 images) | PASS. `3` images persisted in `%LOCALAPPDATA%\Omnira\images\` with `3` SQLite rows and displayed after clean quit/relaunch | PENDING |
+| 4 | Delete, clear all, remove model | PASS | PASS. Single delete removed file + row + purged deleted prompt canaries to `0` raw-byte hits in `omnira.db`/`-wal` (`0` B)/`-shm` while surviving image canaries remained. Removing SDXL kept `sd_xl_base_1.0.safetensors` untouched (size/mtime identical) and kept its `1024x1024` gallery image. Clear all + relaunch left `0` files, `0` rows, `0` raw-byte prompt canary hits, and `0` `storage.purge_incomplete` logs | PENDING |
+| 5 | Force-kill leaves no worker; staging cleaned | PASS | PASS. `taskkill /F /PID` on `omnira.exe` mid-SDXL job reaped `sd-cli.exe` (`PID 17712`) in `897 ms` (`0` orphans); left `1` `.staging` entry and `1` prompt temp dir; relaunch swept both to `0` (`image.storage.reconcile staging_removed=1 rowless_removed=0 missing_rows=0 prompt_dirs_removed=1`) | PENDING |
+| 6 | One code and friendly copy per failure | PARTIAL (no GPU OOM) | PASS (with WDDM note below). Corrupt `.safetensors` (`1` banner, no chat-engine/GGUF wording), chat GGUF as image model (`1` banner, names SD 1.x/2.x/SDXL, no chat-engine wording), moved image model (`File missing`, Generate disabled, no chat-engine wording), missing image engine (`sd-vulkan` + `sd-cpu` hidden -> `1` banner `"The image engine is missing. Reinstall Omnira."` on both 1st and 2nd Create visit, no duplicate S8-1). **OOM:** under a `2,000 MiB` Windows Job Object commit limit (preventing WDDM 16 GiB host-RAM spill), bundled `sd-cli.exe` hit real `vk::Device::allocateMemory: ErrorOutOfDeviceMemory` on stderr -> `image.job_failed variant=Vulkan code=InsufficientMemory classification=OutOfMemory`, `1` friendly banner (`"There is not enough memory to create this image. Close other apps, unload the chat model if it is running, or try a smaller image size."`), `0` chat-engine/variant words, `0` staging/orphans | PENDING |
+| 7 | Works with networking disconnected (Item 20) | PARTIAL (firewall block only) | **SKIPPED / PENDING.** Explicitly skipped at maintainer request during this session. Standalone route-checked script prepared outside the repo (`%TEMP%\omnira-qa\scripts\qa-offline-check.ps1`) verifying zero `0.0.0.0/0` and `::/0` default routes before and after an offline job | PENDING |
+| 8 | No listening socket during generation | PASS (0 loading, 0 sampling) | PASS. `netstat -ano` lines for `sd-cli.exe` PID: `0` across all loading and sampling polls (Item 3: `4` polls; Item 16: `15` polls; coexistence run) | PENDING |
+| 9 | Logs and redacted export carry no prompt or user path | PASS (0 hits; no user name) | PASS. `0` hits for all synthetic prompt/negative canaries across `omnira-*.log`, latest redacted export (`omnira-diagnostics-20270101-214253.json`), and live `sd-cli.exe` `argv` (`--prompt-file` + `--disable-image-metadata`); redacted export contains `"image_runtime"` and `0` hits for Windows user name | PENDING |
+| 10 | Saved image does not embed the prompt | PASS (`IHDR`, `IDAT`, `IEND` only) | PASS. Raw PNG chunk scan across saved PNGs: `IHDR,IDAT,IEND` only (`0` `tEXt`, `zTXt`, `iTXt` chunks) and `0` raw-byte canary hits | PENDING |
+| 11 | "Running locally"; variants only in Diagnostics | PASS | PASS. Create sidebar sits between Chat and Models, says `"Running locally"`, `Advanced options` (Steps, CFG scale, Seed, Sampler) collapsed by default, `0` hits for `Vulkan`/`CUDA`/`CPU`/`GPU` across idle/running/error states. Chat pill & Models `"In use"` tooltips read `"Engine: llama.cpp"` only. Settings shows `"Generated images"` and explains local prompt storage; Advanced Diagnostics shows `stable-diffusion.cpp (sd-cli)` + `"Vulkan runtime"` with non-measured GPU disclaimer | PENDING |
+| 12 | Chat regression and Phase 6 | PARTIAL (no full QA 2-7; no CUDA GPU) | PASS (with non-blocking same-session Clear All note below). Chat coexistence: chat answered before and after SD 1.5 image generation on the same `llama-server.exe` PID (`25448`) without reloading. Chat QA 3-7 on standard candidate: Vulkan `llama-server.exe` (`1,355.7 MiB` VRAM, `21%` GPU), stream survived screen switch, Stop mid-stream preserved partial reply, `Ctrl+C` copy (`954` chars), Unload, Cancel loading (`gemma-4`), Light/Dark theme, SQLite chat single-delete & clear-all purge (`0` hits), force-kill reaped `llama-server.exe` in `922 ms`. Uninstall removed `C:\Program Files\Omnira` while keeping `%LOCALAPPDATA%\Omnira` (`omnira.db` + `images\`) and models intact; reinstall into `-IncludeCuda` build preserved chat history + `2` gallery images and verified CUDA Chat (`llama-server.exe` PID `9164`, `1,448.9 MiB` VRAM, `76%` `nvidia-smi` GPU, `variant=Cuda`, `0` orphans) | PENDING |
+| 13 | CI green with the required tests | PASS on `27e9134`, 7 of 7 checks | PASS on `10c2050`: GitHub PR #78 checks `7/7` green (`windows-test`, `Analyze (rust)`, `Analyze (javascript-typescript)`, `Analyze (actions)`, `CodeQL`, `rust-audit`, `secret-scan`). Local runs on `10c2050`: `140` Rust lib tests, `8` `storage_tests`, `3` `image_integration` ignored by default, `90` Vitest tests (15 files) | PENDING |
+| 14 | Docs and licenses updated | Done in this pull request; needs review | Done in PR #78; explicit maintainer review of `local-security-boundary.md` and `packaging-process-model.md` still pending | PENDING |
 
-## Findings from the pre-check
+**Opt-in harness** (`image_integration -- --ignored`, SD 1.5, 512x512, historical
+record): 3 passed (CPU 53,070 ms, Vulkan 60,249 ms, cancel 138 ms).
 
-- **S8-1, fixed in `27e9134`.** After a job failed on a missing engine, reopening
-  Create showed the same message twice. It now shows once.
+## Findings
+
+- **S8-1, fixed in `27e9134`, re-verified on `68310cf`.** After a missing-engine
+  error, leaving and reopening Create still shows exactly `1` banner
+  (`"The image engine is missing. Reinstall Omnira."`).
 - **S8-2, disclosed; detection not changed.** With no Vulkan driver, the pinned
-  Vulkan `sd-cli` starts, computes on the CPU, and exits normally. The variant is
-  therefore recorded as `vulkan` although no GPU was used. The Vulkan and CPU
-  harness runs produced files of the same size. The old Chat label on that VM
-  also implied GPU use. The rebased candidate identifies the selected variant
-  ("Vulkan runtime", "CPU mode" or, for Chat only, "CUDA runtime") in Advanced
-  Diagnostics. A label does not verify GPU use.
+  Vulkan `sd-cli` computes on CPU and exits normally, so Diagnostics labels the
+  selected variant (`Vulkan runtime`, `CPU mode`, or Chat `CUDA runtime`) and
+  explicitly notes that the label does not measure GPU utilization.
+- **S8-3 (new observation on `68310cf` — WDDM memory behavior during OOM test).**
+  On a 16 GiB RAM / 8 GiB RTX 2070 Windows host, VRAM pressure alone
+  (`gemma-4` 5.34 GB resident + SDXL `2048x2048` reaching `7,918/8,192 MiB` with
+  `89 MiB` free) completed slowly in `254 s` via WDDM host-RAM spill (F4), and
+  leaving `242 MiB` free VRAM directly hit Windows GPU TDR
+  `vk::Queue::submit: ErrorDeviceLost` (F5, `GenerationFailed`). When OS commit
+  memory was genuinely exhausted (`2,000 MiB` Job Object process commit limit,
+  modeling a low-RAM machine where host spill is unavailable), `sd-cli.exe`
+  emitted `vk::Device::allocateMemory: ErrorOutOfDeviceMemory` on `stderr` and
+  Omnira produced the expected single `InsufficientMemory` error and banner.
+- **S8-4 (new non-blocking Chat UX observation on `fe4b95c` baseline).** When a
+  user clears all conversations in Settings while a chat thread is open and then
+  returns to Chat in the same session without restarting, the mounted `Chat`
+  component clears the sidebar list (`No conversations yet.`) but retains the
+  stale `activeId` / message bubbles on screen until relaunch; after relaunch,
+  Chat opens cleanly on the empty state as required by QA checklist section 6.
 
 ## Still needed from the maintainer
 
-1. Build the NSIS installer from the Windows candidate above. Record its exact
-   size and SHA-256, test the installed app without a terminal (Item 23) and
-   fill in the maintainer column. Run section 3b with competing GPU workloads
-   closed, including the clean-baseline reruns of Items 3 and 16. Confirm
-   actual `sd-cli.exe` GPU activity with Task Manager and runtime logs during
-   sampling. Check delete/clear against the files, rows and SQLite purge.
-2. **Item 20:** disconnect until
-   `Get-NetRoute -DestinationPrefix 0.0.0.0/0` and
-   `Get-NetRoute -DestinationPrefix ::/0` show no active default routes
-   (including virtual adapters). Run one full job and record the worker PID
-   and zero `netstat -ano` entries during loading and sampling. A firewall
-   block alone is not a disconnected run.
-3. **Memory exhaustion:** confirm a real out-of-memory failure maps to one
-   `InsufficientMemory` error with one friendly message. A slow success (F4)
-   or device loss during sampling without a memory marker (F5,
-   `GenerationFailed`, no CPU retry) cannot substitute for this test.
-4. **Chat and CUDA:** QA sections 2 to 7, then load and chat on a local-only
-   installer built with `-IncludeCuda`. Record that build separately if it
-   differs. Check actual `llama-server.exe` GPU activity and runtime logs,
-   not just the runtime label. Chat and Models tooltips name only the engine.
-5. Review the changes to
+1. **Criterion 7 (Item 20 — skipped in this session):** Disconnect networking
+   until `Get-NetRoute -DestinationPrefix 0.0.0.0/0` and
+   `Get-NetRoute -DestinationPrefix ::/0` return zero active default routes
+   (including virtual adapters), run one full Create job on the installed
+   standard candidate (`93CCCCBDEE3CE74D40A7D136EFF52F62DF7307E1A159CC586ADF0265AC7D75F9`),
+   and record the worker PID and zero `netstat -ano` entries during loading and
+   sampling (standalone helper available at `%TEMP%\omnira-qa\scripts\qa-offline-check.ps1`).
+2. **Criterion 14:** Review and sign off on the changes to
    [local-security-boundary.md](../local-security-boundary.md) and
-   [packaging-process-model.md](../packaging-process-model.md), which need
-   explicit maintainer sign-off.
-6. Confirm green Windows CI on the final head, review the required docs and
-   licenses, and sign all 14 criteria. Only then fill both PENDING values in
-   the [roadmap acceptance record](../roadmap.md#phase-7-done-criteria) and
-   prepare the Step 8 status changes listed in the
+   [packaging-process-model.md](../packaging-process-model.md) plus licenses/docs.
+3. Confirm green Windows CI on the final head, sign all 14 criteria below, and
+   only then fill both `PENDING` values in the
+   [roadmap acceptance record](../roadmap.md#phase-7-done-criteria) and prepare
+   the Step 8 status changes listed in the
    [implementation plan](../phase7-implementation-plan.md).
 
 ## Sign-off
 
 - **Maintainer:** PENDING
 - **Date:** PENDING
-- **Machine:** PENDING
-- **Result:** PENDING
+- **Machine:** Windows 11 Home `10.0.26300` / NVIDIA GeForce RTX 2070 (8 GiB, driver `621.47`) / 15.77 GiB RAM
+- **Result:** PENDING (12/14 criteria verified PASS on `68310cf`; Criterion 7 skipped/pending offline run; Criterion 14 pending maintainer doc review & sign-off)
