@@ -10,6 +10,7 @@ import {
 } from "../lib/ipc";
 import { acquire, release } from "../lib/singleFlight";
 import { ErrorBanner } from "../components/ErrorBanner";
+import { ModelNameInput } from "../components/ModelNameInput";
 import { UnloadRuntimeButton } from "../components/UnloadRuntimeButton";
 import { formatBytes, formatWhen } from "../lib/format";
 import { beforeModelStop, registryChanged, useModelRegistry } from "../lib/modelSession";
@@ -90,8 +91,8 @@ export function Models({
   };
 
   const cancelRename = () => {
-    setEditingId(null);
-    setEditName("");
+    // An earlier row's save can finish while a second row is being edited.
+    setEditingId((current) => current === editingId ? null : current);
   };
 
   const saveRename = async (id: string) => {
@@ -169,6 +170,7 @@ export function Models({
               (runtime.state === "starting" && runtime.model_id === m.id);
             return (
               <li
+                tabIndex={-1}
                 key={m.id}
                 className="flex flex-wrap items-center gap-4 rounded-xl border border-brand-border bg-brand-card px-5 py-4"
                 onKeyDown={(e) => {
@@ -178,23 +180,12 @@ export function Models({
                 <div className="min-w-0 flex-1 basis-52">
                   <div className="flex items-center gap-2">
                     {editingId === m.id ? (
-                      <input
-                        autoFocus
+                      <ModelNameInput
+                        label="Model display name"
                         value={editName}
-                        onChange={(e) => setEditName(e.target.value)}
-                        onBlur={() => void saveRename(m.id)}
-                        onKeyDown={(e) => {
-                          e.stopPropagation();
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void saveRename(m.id);
-                          } else if (e.key === "Escape") {
-                            e.preventDefault();
-                            cancelRename();
-                          }
-                        }}
-                        className="min-w-0 flex-1 rounded border border-brand-border bg-brand-deep px-2 py-1 text-sm font-medium outline-none focus:border-accent-primary"
-                        aria-label="Model display name"
+                        onChange={setEditName}
+                        onSave={() => saveRename(m.id)}
+                        onCancel={cancelRename}
                       />
                     ) : (
                       <h3
