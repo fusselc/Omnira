@@ -244,6 +244,7 @@ export type ImageJobEvent =
 
 export interface Settings {
   theme: string;
+  chat_context_tokens: number;
   runtime_path_override: string | null;
   preferred_runtime_variant: RuntimeVariant | null;
   preferred_image_runtime_variant: ImageRuntimeVariant | null;

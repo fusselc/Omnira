@@ -82,7 +82,7 @@ now. When those features are designed:
 
 | Capability | Status | Phase / timing | Provider / runtime (planned) | Notes for agents |
 |---|---|---|---|---|
-| Local GGUF chat (stream, stop, persist) | Shipped | MVP Phases 0–5 / alpha; Phase 6 CUDA routing | `ChatProvider` / llama-server CUDA/Vulkan/CPU | Current product core; CUDA runtime is optional |
+| Local GGUF chat (stream, stop, persist) | Shipped | MVP Phases 0–5 / alpha; Phase 6 CUDA routing | `ChatProvider` / llama-server CUDA/Vulkan/CPU | Optional CUDA; [advanced context limit](architecture.md#6-concurrency-and-context) applies on the next load, default 8,192 tokens |
 | Model registry (in-place GGUF; rename; remove without deleting file) | Shipped | MVP | Registry in Rust / SQLite | No model downloads. Chat refreshes after registry edits; only a confirmed ready load changes the conversation binding. See [architecture](architecture.md#3-chat-data-path) |
 | Local persistence, settings, diagnostics | Shipped | MVP | Rust core | Prompt-free logs; redacted export |
 | Packaged Windows alpha (NSIS, offline-capable) | Shipped | Phase 5 / `v0.1.0-alpha` | Bundled Vulkan+CPU runtimes | WebView2 prerequisite; unsigned internal alpha |

@@ -27,6 +27,7 @@ export const isMockMode =
 
 let settings: Settings = {
   theme: "dark",
+  chat_context_tokens: 8192,
   runtime_path_override: null,
   preferred_runtime_variant: null,
   preferred_image_runtime_variant: null,
@@ -234,6 +235,9 @@ export async function mockInvoke(cmd: string, args?: Record<string, unknown>): P
     case "runtime_status":
       return runtime;
     case "start_runtime": {
+      if (runtime.state === "ready" && runtime.model_id === args!.modelId) return runtime;
+      const m = models.find((m) => m.id === args!.modelId);
+      const trained = m?.trained_context_length;
       runtime = {
         state: "ready",
         engine_label: "llama.cpp",
@@ -244,18 +248,23 @@ export async function mockInvoke(cmd: string, args?: Record<string, unknown>): P
           "Vulkan unavailable: mock preview — GPU acceleration could not start in browser dev mode",
         model_id: args!.modelId as string,
         port: 12345,
-        context_size: 8192,
+        context_size: Math.min(settings.chat_context_tokens, trained && trained > 0 ? trained : 8192),
         last_error: null,
       };
-      const m = models.find((m) => m.id === args!.modelId);
       if (m) m.last_used_at = now();
       return runtime;
     }
     case "stop_runtime":
       runtime = stoppedRuntime();
       return runtime;
-    case "chat_endpoint":
-      return { base_url: "http://127.0.0.1:12345", api_key: "mock", context_chars_budget: 18000 };
+    case "chat_endpoint": {
+      const size = runtime.context_size ?? 8192;
+      return {
+        base_url: "http://127.0.0.1:12345",
+        api_key: "mock",
+        context_chars_budget: (size - Math.floor(size / 4)) * 3,
+      };
+    }
 
     case "diagnostics_snapshot": {
       const snap: DiagnosticsSnapshot = {
