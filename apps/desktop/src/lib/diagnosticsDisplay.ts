@@ -3,6 +3,7 @@
  * Maps existing RuntimeStatus / ModelEntry fields to scannable copy.
  */
 import type {
+  ImageRuntimeStatus,
   ModelEntry,
   RuntimeState,
   RuntimeVariant,
@@ -76,6 +77,15 @@ export function variantBadge(
     return { label: acceleratorLabel, tone };
   }
   return { label: "Not running", tone: "none" };
+}
+
+/** Share Chat's variant labels, but keep the image probe's two idle states. */
+export function imageVariantBadge(status: ImageRuntimeStatus): VariantBadge {
+  if (status.variant !== null) return variantBadge(status.variant, null);
+  return {
+    label: status.last_error ? "Unavailable" : "Not checked yet",
+    tone: "none",
+  };
 }
 
 /** Infer badge tone from a core accelerator_label when variant is missing. */

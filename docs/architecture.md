@@ -1,7 +1,7 @@
 # Omnira Architecture
 
-This document describes the MVP architecture. It encodes decisions that are
-locked; changing any of them requires an explicit new decision recorded here,
+This document describes the MVP architecture and the Phase 6 and 7 additions to
+it. It encodes decisions that are locked; changing any of them requires an explicit new decision recorded here,
 not silent drift during implementation.
 
 ## 1. Overview
@@ -9,7 +9,9 @@ not silent drift during implementation.
 Omnira MVP is a Tauri 2 desktop application. A **Rust core** inside the Tauri
 process owns process supervision, SQLite persistence, configuration, logging,
 and typed IPC. The Rust core spawns and supervises a bundled `llama-server`
-(llama.cpp) child process for GGUF chat inference.
+(llama.cpp) child process for GGUF chat inference. For Create it spawns a bundled
+`sd-cli` (stable-diffusion.cpp) child process once per image; that contract is
+[image-provider.md](image-provider.md).
 
 There is **no separate backend process and no Python runtime**. The Rust core
 inside the Tauri process is the sole orchestrator. Historical context for an
@@ -22,10 +24,13 @@ flowchart TD
     TauriShell --> RustCore[Rust core: process supervisor, SQLite, config, typed IPC commands]
     TauriShell --> UI[React + TS + Tailwind UI, hardened CSP]
     UI -->|"Tauri invoke: conversations, settings, model registry"| RustCore
-    UI -->|"chat: loopback SSE with session api-key"| LlamaServer[llama-server Vulkan or CPU]
+    UI -->|"chat: loopback SSE with session api-key"| LlamaServer[llama-server CUDA, Vulkan or CPU]
     RustCore -->|"reserve port, spawn in Job Object, --host 127.0.0.1 --api-key"| LlamaServer
     LlamaServer --> GGUF[Local GGUF file, referenced in place]
-    RustCore --> Store[SQLite: conversations, messages, model registry]
+    RustCore -->|"one process per image, in Job Object, no socket"| SdCli[sd-cli Vulkan or CPU]
+    SdCli --> ImageModel[Local image model file, referenced in place]
+    RustCore --> Images[Generated PNGs in LOCALAPPDATA]
+    RustCore --> Store[SQLite: conversations, messages, images, model registries]
     RustCore --> Config[settings file in LOCALAPPDATA]
     RustCore --> Logs[Prompt-free local logs]
 ```
@@ -36,7 +41,10 @@ flowchart TD
 
 - React + TypeScript + Tailwind CSS single-page app inside the Tauri webview
   (WebView2 on Windows).
-- MVP screens: Chat, Models, Settings, Advanced Diagnostics.
+- Screens on `main`: Chat, Models, Settings and Advanced Diagnostics. The
+  Step 8 candidate adds Create for installed acceptance. Chat stays mounted
+  from launch and Create from its first visit, so switching screens does not
+  interrupt a running job.
 - The webview is hardened per `docs/local-security-boundary.md`: strict CSP
   (production uses `127.0.0.1` loopback only for chat; dev merges
   `tauri.dev.conf.json` for Vite/HMR), no remote content, no arbitrary
@@ -50,9 +58,12 @@ Module boundaries (in `apps/desktop/src-tauri/src/`):
 - `process/` -- OS-specific process supervision. Windows Job Object creation
   (`KILL_ON_JOB_CLOSE`), spawn, health gating, shutdown. This is the isolation
   seam for future macOS/Linux support.
-- `runtime/` -- llama-server lifecycle: runtime variant selection (Vulkan ->
-  CPU fallback), port reservation, argument construction, health polling,
+- `runtime/` -- llama-server lifecycle: runtime variant selection (CUDA ->
+  Vulkan -> CPU fallback), port reservation, argument construction, health polling,
   GGUF header sanity check and metadata extraction.
+- `image_runtime`, `image_jobs`, `image_storage` -- the image worker supervisor,
+  the one-active-job manager behind the image IPC, and image files, rows, and
+  startup reconciliation.
 - `storage/` -- SQLite (rusqlite): conversations, messages, model registry.
 - `config/` -- human-readable settings file under `%LOCALAPPDATA%\Omnira\config\`.
 - `logging/` -- prompt-free local logs under `%LOCALAPPDATA%\Omnira\logs\`.
@@ -62,12 +73,12 @@ Module boundaries (in `apps/desktop/src-tauri/src/`):
 
 ### Managed runtime: llama-server
 
-- Bundled, pinned llama.cpp `llama-server` Windows builds: **Vulkan** (GPU on
-  NVIDIA/AMD/Intel) and **CPU/AVX2** (universal fallback). Vulkan is tried
-  first; on health-check failure the core falls back to CPU and records the
+- Default bundled, pinned llama.cpp `llama-server` Windows builds: **Vulkan**
+  and **CPU/AVX2** (universal fallback). Without optional CUDA or a remembered
+  preference, Vulkan is tried first. On failure the core falls back to CPU and records the
   working variant in config. Once CPU is recorded, later launches start with
-  CPU and skip Vulkan; `RuntimeStatus.fallback_reason` then says so
-  explicitly (prefix `Vulkan skipped:`) and Advanced Diagnostics offers
+  CPU and skip the GPU; `RuntimeStatus.fallback_reason` then says so
+  explicitly (prefix `GPU variants skipped:`) and Advanced Diagnostics offers
   "Try GPU acceleration again", which clears the recorded preference. A CPU
   runtime therefore always carries a fallback reason -- the UI never shows CPU
   as if it were the only option. Phase 6 CUDA routing for the existing
@@ -209,6 +220,7 @@ Everything lives under `%LOCALAPPDATA%\Omnira\`:
 
 - `config\settings.json` -- human-readable preferences
 - `data\omnira.db` -- SQLite structured state
+- `images\` -- generated images (`images\.staging\` holds in-progress output)
 - `logs\` -- prompt-free local logs
 - `diagnostics\` -- optional redacted export bundles
 
@@ -217,6 +229,7 @@ No roaming profile sync. See `docs/data-ownership-and-storage.md`.
 ## 10. Future evolution
 
 The Rust core's `process/`, `runtime/`, and provider seams are designed so that
-additional runtimes (CUDA llama.cpp variant, Windows ML/ONNX workers,
-CUDA/TensorRT workers) are additive, not architectural changes. The long-term
+additional runtimes (Windows ML/ONNX workers, CUDA/TensorRT workers) are
+additive, not architectural changes, as the CUDA llama.cpp variant and the
+`sd-cli` worker were. The long-term
 multi-runtime routing design lives in `docs/runtimes-and-routing.md`.

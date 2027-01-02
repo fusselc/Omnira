@@ -26,7 +26,10 @@ One installed application, one process tree:
    `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` at spawn time, guaranteeing cleanup even
    if Omnira crashes or is force-killed.
 4. The Rust core polls `/health` until the runtime is ready, then enables chat.
-5. Selecting a different model, pressing **Unload model** / **Cancel loading**
+5. In the Step 8 candidate, each image starts one `sd-cli` child process under the same Job
+   Object, with no console window and no listening socket. It exits when the image
+   is done or cancelled. See [image-provider.md](image-provider.md) section 3.
+6. Selecting a different model, pressing **Unload model** / **Cancel loading**
    (Chat header or Models screen), removing the loaded model from Omnira, or
    quitting stops the child; quitting Omnira shuts down the entire tree.
 
@@ -51,7 +54,8 @@ on a Windows machine after building or installing:
 Three llama-server variant slots exist; Vulkan and CPU are pinned and
 bundled by default:
 
-- **Vulkan x64** -- GPU acceleration on NVIDIA, AMD, and Intel GPUs (shipped).
+- **Vulkan x64** -- Vulkan runtime for NVIDIA, AMD, and Intel (shipped).
+  Selecting this executable does not prove GPU offload.
 - **CPU x64 (AVX2)** -- universal fallback (shipped).
 - **CUDA x64** -- Phase 6 slot. Tauri maps `binaries/cuda` -> `runtimes/cuda`.
   The official CUDA 12.4 pair for the pinned release is pinned in
@@ -141,8 +145,8 @@ Dev mode uses the same script, or a user-supplied runtime path via Settings.
 - NSIS installs per-machine under `Program Files\Omnira`; runtime/user data
   remains separate under `%LOCALAPPDATA%\Omnira\`.
 - The installer includes: the Omnira executable, both llama-server variants and
-  their DLLs, the sd-cli Vulkan and CPU variants and their DLLs (Phase 7;
-  see the measured size delta above), `THIRD_PARTY_LICENSES`, and LICENSE.
+  their DLLs, the sd-cli Vulkan and CPU variants and their DLLs (see the
+  measured size delta above), `THIRD_PARTY_LICENSES`, and LICENSE.
 - No network access is required at install time or first run. The installer
   uses `webviewInstallMode: skip` and does not download WebView2. **Release
   notes must state that the WebView2 runtime is a prerequisite**; alpha targets

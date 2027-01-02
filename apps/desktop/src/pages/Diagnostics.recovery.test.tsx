@@ -24,22 +24,36 @@ afterEach(async () => {
 
 it("announces loading and recovers from a failed first snapshot", async () => {
   let reject!: (reason: Error) => void;
-  vi.spyOn(ipc, "diagnosticsSnapshot").mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+  // Both the initial read and the image probe's follow-up see the same outage.
+  const unavailable = new Promise<never>((_, fail) => { reject = fail; });
+  const snapshot = vi.spyOn(ipc, "diagnosticsSnapshot").mockReturnValue(unavailable);
   await render();
   expect(document.querySelector("[role=status]")?.textContent).toContain("Reading local");
   await act(async () => reject(new Error("internal IPC detail")));
   expect(document.body.textContent).not.toContain("internal IPC detail");
   expect(document.querySelector("[role=alert]")).not.toBeNull();
+  snapshot.mockRestore();
   await click("Retry");
+  expect(document.body.textContent).toContain("Support information");
+});
+
+it("ignores a late initial failure after the image probe refresh succeeds", async () => {
+  let reject!: (reason: Error) => void;
+  vi.spyOn(ipc, "diagnosticsSnapshot").mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+  await render();
+  expect(document.body.textContent).toContain("Support information");
+  await act(async () => reject(new Error("late failure")));
+  expect(document.querySelector("[role=alert]")).toBeNull();
   expect(document.body.textContent).toContain("Support information");
 });
 
 it("marks the last good snapshot stale and clears the warning on recovery", async () => {
   await render();
-  vi.spyOn(ipc, "diagnosticsSnapshot").mockRejectedValueOnce(new Error("offline"));
+  const snapshot = vi.spyOn(ipc, "diagnosticsSnapshot").mockRejectedValue(new Error("offline"));
   await click("Refresh");
   expect(document.body.textContent).toContain("Showing the last successful snapshot");
   expect(document.body.textContent).toContain("Support information");
+  snapshot.mockRestore();
   await click("Refresh");
   expect(document.querySelector("[role=alert]")).toBeNull();
 });

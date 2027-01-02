@@ -1,4 +1,10 @@
-import { MessageSquare, Boxes, Settings as SettingsIcon, Activity } from "lucide-react";
+import {
+  MessageSquare,
+  ImagePlus,
+  Boxes,
+  Settings as SettingsIcon,
+  Activity,
+} from "lucide-react";
 import { BrandMark } from "./BrandMark";
 import type { Screen } from "../lib/screens";
 
@@ -6,6 +12,7 @@ export type { Screen };
 
 const items: { id: Screen; label: string; icon: typeof MessageSquare }[] = [
   { id: "chat", label: "Chat", icon: MessageSquare },
+  { id: "create", label: "Create", icon: ImagePlus },
   { id: "models", label: "Models", icon: Boxes },
   { id: "settings", label: "Settings", icon: SettingsIcon },
   { id: "diagnostics", label: "Advanced Diagnostics", icon: Activity },

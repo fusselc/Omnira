@@ -1,7 +1,6 @@
 /**
- * Image job event plumbing (Phase 7 Step 5): the `image-job:{job_id}`
- * listener and an exhaustive job-event reducer. No screen imports this
- * yet (the hidden dev-only Create route lands in Step 6).
+ * Image job event plumbing: the `image-job:{job_id}` listener and an
+ * exhaustive job-event reducer, used by the Create screen.
  */
 import { listen } from "@tauri-apps/api/event";
 import type { AppError, ImageJobEvent } from "./ipc";
@@ -26,7 +25,7 @@ export interface ImageJobUiState {
    * UI-only derived flag (Step 6): true after the final progress event
    * (`step == total`, still `running`) and before the terminal event.
    * The contract has no Decoding/Saved kinds (Step 5 drops them), so the
-   * hidden Create route shows an indeterminate "Finishing" state for
+   * Create screen shows an indeterminate "Finishing" state for
    * this window instead of a percentage or time estimate.
    */
   finishing: boolean;

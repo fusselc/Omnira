@@ -41,6 +41,11 @@ criterion in [docs/roadmap.md](docs/roadmap.md) passes. Until then the only
 allowed Create UI is a dev-build-only hidden route (no navigation entry,
 excluded from release bundles). Do not implement or expose Phase 8+ work.
 
+The unmerged Step 8 candidate is for manual Windows acceptance only. Do not
+merge it, release it, or change the status to Shipped on the strength of CI
+or the historical VM pre-check. See the
+[acceptance record](docs/evidence/phase7-step8-release-acceptance.md).
+
 **Do not** claim or ship as current features: image generation, Create screen,
 multimodal chat / file understanding, document chat, RAG, agents, voice, video,
 music, plugins, web search, model downloading, or cloud capabilities.

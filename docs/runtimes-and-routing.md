@@ -57,9 +57,10 @@ does not add ONNX, NPU, Windows ML, or other modalities.
 Broader hardware-aware routing -- prefer NPU on Copilot+ PCs for ONNX
 workloads, then other modality routing -- is Phase 8 and later, not Phase 6.
 
-In the shipped alpha, "routing" is Vulkan -> CPU for a single worker type,
-implemented so additional backends are additive data, not architectural
-changes.
+In the historical `v0.1.0-alpha`, routing was Vulkan -> CPU for chat. The
+Phase 7 image worker selects Vulkan -> CPU independently of chat. Neither
+worker's selected executable proves GPU use: verify the process in the OS
+GPU monitor and check runtime logs during inference.
 
 ## 4. Provider abstraction growth
 
@@ -101,6 +102,8 @@ flowchart TD
     RustCore --> OnnxWorker[Windows ML / ONNX worker]
     RustCore --> CudaWorker[CUDA / TensorRT worker]
     ChatWorker --> GGUF[GGUF models]
+    RustCore --> ImageWorker[Phase 7 sd-cli, one process per job]
+    ImageWorker --> SD[SD 1.x, SD 2.x, SDXL models]
     OnnxWorker --> ONNX[ONNX models]
     CudaWorker --> Heavy[Large LLMs, diffusion, video]
 ```
